@@ -203,6 +203,11 @@
    * Association standard, the default) writes one note, the root, above the middle line, with
    * the row letter (M, m, 7, d) over it; "spelled" writes every note of the button.
    */
+  /** Tab positions of a melody: its notes' hand-chosen strings (note.str) are kept. */
+  function songMelodyTab(song) {
+    return melodyTab(song.melody.map((n) => n.midi), song.melody.map((n) => n.str));
+  }
+
   function writtenChord(chord, notation = "aaa") {
     return notation === "spelled" ? chord.notes : [chord.notes[0]];
   }
@@ -272,16 +277,23 @@
    * positions) so the hand stays in one place where it can, as a guitarist would play it.
    * Input: *written* MIDI numbers of the melody (null for rests). Guitar music is written an
    * octave above its sound, so a written C4 is played as C3 (5th string, 3rd fret).
+   * `fixed` optionally gives, per note, a string chosen by hand (1..6).
    * Output: [{string (1..6, 1 = high e), fret, midi (sounding)} | null].
    *
    * Costs: moving the hand more than a 4-fret stretch is expensive, small moves are cheap,
    * open strings leave the hand where it is, frets above the 12th cost a little extra,
    * and changing strings costs a little (to avoid zig-zag fingerings).
    */
-  function melodyTab(written) {
+  function melodyTab(written, fixed = []) {
     const midis = written.map((m) => (m === null || m === undefined ? null : m - 12));
-    const cands = midis.map((m) => {
+    const cands = midis.map((m, k) => {
       if (m === null || m === undefined) return null;
+      // a note placed on a string by hand stays there (if the string can play it)
+      const want = fixed[k];
+      if (want) {
+        const fret = m - GUITAR_TUNING[6 - want];
+        if (fret >= 0 && fret <= 24) return [{ string: want, fret }];
+      }
       const out = [];
       for (let i = 0; i < 6; i++) {
         const fret = m - GUITAR_TUNING[i];
@@ -366,5 +378,5 @@
     return DUR_TABLE.some(([t]) => t === ticks);
   }
 
-  R.theory = { identifyChord, writtenChord, TPQ, KEY_NAMES, keyAlterations, spell, parsePitch, pitchName, pcName, QUALITIES, parseChord, chordName, BASS_LOW, CHORD_LOW, bassMidi, bassPc, stradChord, GUITAR_TUNING, guitarShape, shapeNotes, melodyTab, durTicks, splitTicks, isSimpleDur };
+  R.theory = { songMelodyTab, identifyChord, writtenChord, TPQ, KEY_NAMES, keyAlterations, spell, parsePitch, pitchName, pcName, QUALITIES, parseChord, chordName, BASS_LOW, CHORD_LOW, bassMidi, bassPc, stradChord, GUITAR_TUNING, guitarShape, shapeNotes, melodyTab, durTicks, splitTicks, isSimpleDur };
 })(globalThis.Rasgueo = globalThis.Rasgueo || {});

@@ -11,7 +11,7 @@
 (function (R) {
   "use strict";
 
-  const { TPQ, spell, parseChord, splitTicks, durTicks, KEY_NAMES, melodyTab, guitarShape, writtenChord } = R.theory;
+  const { TPQ, spell, parseChord, splitTicks, durTicks, KEY_NAMES, melodyTab, guitarShape, writtenChord, songMelodyTab } = R.theory;
   const { layout, melodyBars, newSong, barStarts, syllables, lyricsText } = R.model;
   const { barSteps, resolveSteps, barTicks } = R.patterns;
 
@@ -51,6 +51,7 @@
     const mel = melodyBars(song);
     const extra = {
       mode: song.mode, pattern: song.pattern, guitarPattern: song.guitarPattern, latin: song.latin, tab: song.tab, diagrams: song.diagrams, bassNotation: song.bassNotation,
+      melodyStrings: song.melody.some((n) => n.str) ? song.melody.map((n) => n.str || 0) : undefined,
       customPatterns: song.customPatterns,
       bars: song.bars.map((b) => ({ bass: b.bass, guitar: b.guitar, pattern: b.pattern, guitarPattern: b.guitarPattern })),
     };
@@ -92,7 +93,7 @@
     out += "  " + parts.join(" ") + "\n}\n\n";
 
     if (song.mode === "guitar") {
-      const tabPos = melodyTab(song.melody.map((n) => n.midi));
+      const tabPos = songMelodyTab(song);
       out += "guitarra = {\n  \\global " + partial + "\n";
       song.barLengths.forEach((len, b) => {
         out += "  " + (song.tab === "melody" ? melodyTabBar(mel[b], fifths, tabPos) : guitarBar(song, b, fifths)) + " |\n";
@@ -468,6 +469,10 @@
     if (extra) {
       for (const k of ["mode", "pattern", "guitarPattern", "latin", "tab", "diagrams", "bassNotation", "customPatterns"]) if (extra[k] !== undefined) song[k] = extra[k];
       (extra.bars || []).forEach((eb, i) => { if (song.bars[i]) Object.assign(song.bars[i], eb); });
+    }
+    // strings chosen by hand for the melody tab (only if the notes still line up one to one)
+    if (extra?.melodyStrings?.length === song.melody.length) {
+      extra.melodyStrings.forEach((st, i) => { if (st) song.melody[i].str = st; });
     }
     return layout(song);
   }

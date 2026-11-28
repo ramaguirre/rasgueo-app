@@ -12,7 +12,7 @@
 (function (R) {
   "use strict";
 
-  const { TPQ, spell, parseChord, QUALITIES, splitTicks, melodyTab, guitarShape, writtenChord } = R.theory;
+  const { TPQ, spell, parseChord, QUALITIES, splitTicks, melodyTab, guitarShape, writtenChord, songMelodyTab } = R.theory;
   const { layout, melodyBars, newSong, noteLyrics, lyricsText } = R.model;
   const { barSteps, resolveSteps, barTicks } = R.patterns;
   const { esc, parseXml, q } = R.xml;
@@ -83,6 +83,7 @@
     const guitar = song.mode === "guitar";
     const extra = {
       mode: song.mode, pattern: song.pattern, guitarPattern: song.guitarPattern, latin: song.latin, tab: song.tab, diagrams: song.diagrams, bassNotation: song.bassNotation,
+      melodyStrings: song.melody.some((n) => n.str) ? song.melody.map((n) => n.str || 0) : undefined,
       customPatterns: song.customPatterns,
       bars: song.bars.map((b) => ({ bass: b.bass, guitar: b.guitar, pattern: b.pattern, guitarPattern: b.guitarPattern })),
     };
@@ -213,7 +214,7 @@
   }
 
   function melodyTabBar(song, pieces, fifths) {
-    const pos = melodyTab(song.melody.map((n) => n.midi));
+    const pos = songMelodyTab(song);
     let x = "";
     for (const p of pieces) {
       if (p.rest) { x += noteXml({ midi: null, ticks: p.ticks, vf: p.vf, dots: p.dots, voice: 1, fifths }); continue; }
@@ -348,6 +349,10 @@
     }, []);
     // trailing rests are just the empty end of the score
     while (song.melody.length && song.melody[song.melody.length - 1].midi === null) song.melody.pop();
+    // strings chosen by hand for the melody tab (only if the notes still line up one to one)
+    if (extra?.melodyStrings?.length === song.melody.length) {
+      extra.melodyStrings.forEach((st, i) => { if (st) song.melody[i].str = st; });
+    }
     return layout(song);
   }
 

@@ -3,7 +3,7 @@
 (function (R) {
   "use strict";
 
-  const { TPQ, KEY_NAMES, durTicks, parseChord, chordName, pcName, bassMidi, spell, identifyChord } = R.theory;
+  const { TPQ, KEY_NAMES, durTicks, parseChord, chordName, pcName, bassMidi, spell, identifyChord, GUITAR_TUNING, songMelodyTab } = R.theory;
   const { newSong, layout, serialize, deserialize, History, applyProgression, formatProgression, barStarts, noteStarts, barAt, display, syllables, firstFullBar } = R.model;
   const { PRESETS, parsePattern, findPattern, patternAt, barSteps, resolveSteps, barTicks, beatTicks } = R.patterns;
   const { renderSong } = R.render;
@@ -562,7 +562,7 @@
   function writeLower(ms, ch = null) {
     const { bar, step } = sel;
     const g = mode() === "guitar";
-    if (g && !ch) { say("En guitarra el bajo sale del acorde: toca varias teclas juntas para cambiar el acorde.", true); return; }
+    if (g && !ch) { tabNote(ms[0]); return; }
     editLower(bar, (steps) => {
       const s = steps[step];
       if (!s) return;
@@ -572,6 +572,7 @@
       }
       delete s.ch;
       delete s.midi;
+      delete s.frets;
       if (ch) {
         s.ch = { root: ch.root, quality: ch.quality, bass: null };
         if (g) { if (!["v", "^", "X"].includes(s.kind)) s.kind = "v"; } else s.kind = "C";
@@ -582,6 +583,101 @@
     });
     say(ch ? `Acorde ${chordName(ch, song.key, song.latin)}` : `Bajo ${pcName(ms[0] % 12, song.key, song.latin)}`);
     moveLower(1, false);
+  }
+
+  // ---- the guitar tab, edited like a tab editor: a cursor on one string of one note
+
+  const openString = (str) => GUITAR_TUNING[6 - str]; // sounding MIDI of an open string (1 = high e)
+
+  /** Frets of a tab step as an array (index 0 = 6th string, -1 = not played), from what it shows now. */
+  function stepFrets(bar, step) {
+    const r = resolveSteps(song, bar, stepsOf(bar), mode())[step];
+    const f = [-1, -1, -1, -1, -1, -1];
+    (r?.strings || []).forEach((n) => { f[6 - n.string] = n.fret; });
+    return f;
+  }
+
+  /** Type a fret on the selected string: of an accompaniment step, or of a melody note in the melody tab. */
+  function setFret(fret) {
+    const str = sel.string || 1;
+    if (sel.kind === "melody") {
+      const n = song.melody[sel.index];
+      if (!n || n.midi === null) return;
+      if (fret < 0) return;
+      commit(() => { n.midi = openString(str) + fret + 12; n.str = str; }, { quiet: true }); // written an octave up
+      player.preview(n.midi - 12, "guitar");
+      say(`Cuerda ${str}, traste ${fret}: ${noteLabel(n.midi)}`);
+      return;
+    }
+    const { bar, step } = sel;
+    const frets = stepFrets(bar, step);
+    frets[6 - str] = fret;
+    editLower(bar, (steps) => {
+      const s = steps[step];
+      if (!s) return;
+      if (s.kind === "S") {
+        if (curTicks() < s.dur) { steps.splice(step + 1, 0, { kind: "S", dur: s.dur - curTicks() }); s.dur = curTicks(); }
+        s.kind = "B"; // a single plucked note
+      }
+      delete s.ch;
+      delete s.midi;
+      s.frets = frets;
+    });
+    if (fret >= 0) { player.preview(openString(str) + fret, "guitar"); say(`Cuerda ${str}, traste ${fret}`); }
+    else say(`Cuerda ${str} sin tocar`);
+  }
+
+  /** ↑ / ↓ in the tab: move the cursor to another string (the melody tab moves the note there, same pitch). */
+  function moveString(dir) {
+    const str = Math.min(6, Math.max(1, (sel.string || 1) + dir));
+    if (sel.kind === "melody") {
+      const n = song.melody[sel.index];
+      const fret = n ? n.midi - 12 - openString(str) : -1;
+      if (!n || n.midi === null || fret < 0 || fret > 24) { say(`Esa nota no se puede tocar en la cuerda ${str}.`, true); return; }
+      commit(() => { n.str = str; }, { quiet: true });
+      say(`Cuerda ${str}, traste ${fret}`);
+    }
+    sel.string = str;
+    render();
+  }
+
+  /** A single piano key on a tab step: that note, on the cursor's string if it fits, else the nearest one. */
+  function tabNote(written) {
+    const sounding = written - 12;
+    const fretOn = (str) => sounding - openString(str);
+    let str = sel.string || 3;
+    if (fretOn(str) < 0 || fretOn(str) > 15) {
+      const ok = [1, 2, 3, 4, 5, 6].filter((x) => fretOn(x) >= 0 && fretOn(x) <= 15);
+      if (!ok.length) { say("Esa nota está fuera del rango de la guitarra.", true); return; }
+      str = ok.sort((a, b) => Math.abs(a - (sel.string || 3)) - Math.abs(b - (sel.string || 3)))[0];
+    }
+    const { bar, step } = sel;
+    const frets = [-1, -1, -1, -1, -1, -1];
+    frets[6 - str] = fretOn(str);
+    editLower(bar, (steps) => {
+      const s = steps[step];
+      if (!s) return;
+      if (s.kind === "S" && curTicks() < s.dur) { steps.splice(step + 1, 0, { kind: "S", dur: s.dur - curTicks() }); s.dur = curTicks(); }
+      if (!["B", "A"].includes(s.kind)) s.kind = "B";
+      delete s.ch;
+      s.frets = frets;
+    });
+    say(`Cuerda ${str}, traste ${fretOn(str)}`);
+    sel.string = str;
+    moveLower(1, false);
+  }
+
+  // two digits typed quickly make one fret (1 then 2 = 12th fret)
+  let fretTyped = { value: null, at: 0, target: "" };
+  function typeFret(dg) {
+    const target = JSON.stringify([sel.kind, sel.bar, sel.step, sel.index, sel.string]);
+    const now = performance.now();
+    let f = dg;
+    if (fretTyped.target === target && now - fretTyped.at < 900 && fretTyped.value !== null && fretTyped.value * 10 + dg <= 24) {
+      f = fretTyped.value * 10 + dg;
+    }
+    fretTyped = { value: f < 3 ? f : null, at: now, target }; // only 1x and 2x can take a second digit
+    setFret(f);
   }
 
   /** Empty the bar of the selected step: one rest, ready to type a bass line from scratch. */
@@ -655,6 +751,22 @@
       return;
     }
     const k = e.key;
+    // in the tab, number keys type frets and Shift + number sets the length
+    const inTab = sel.string && mode() === "guitar" && (lower || sel.kind === "melody");
+    const digit = /^(Digit|Numpad)(\d)$/.exec(e.code);
+    if (inTab && digit && !e.shiftKey) { e.preventDefault(); typeFret(parseInt(digit[2], 10)); return; }
+    if (inTab && digit && e.shiftKey) {
+      const dd = DURS.find((x) => x.key === digit[2]);
+      if (dd) {
+        e.preventDefault();
+        dur = { code: dd.code, dots: 0 };
+        if (lower) setLowerDur(curTicks()); else setNoteDur();
+        updateStatus();
+      }
+      return;
+    }
+    if (inTab && (k === "ArrowUp" || k === "ArrowDown")) { e.preventDefault(); moveString(k === "ArrowUp" ? -1 : 1); return; }
+    if (inTab && lower && (k === "Delete" || k === "Backspace") && !e.shiftKey) { e.preventDefault(); setFret(-1); return; }
     // durations
     const d = DURS.find((x) => x.key === k);
     if (d) {
@@ -711,7 +823,7 @@
     step += dir;
     if (step < 0) { if (bar === 0) return; bar--; step = resolveSteps(song, bar, stepsOf(bar), mode()).length - 1; }
     else if (step >= resolveSteps(song, bar, stepsOf(bar), mode()).length) { if (bar >= song.bars.length - 1) return; bar++; step = 0; }
-    sel = { kind: "lower", bar, step };
+    sel = { kind: "lower", bar, step, ...(sel.string ? { string: sel.string } : {}) };
     render();
     if (sound) previewStep(resolveSteps(song, bar, stepsOf(bar), mode())[step]);
   }
@@ -746,10 +858,22 @@
       render();
       return;
     }
+    const stringAt = (r) => Math.min(6, Math.max(1, Math.round((y - r.line1) / r.gap) + 1));
+    const tm = hit("tabmel");
+    if (tm) {
+      e.preventDefault();
+      const pos = songMelodyTab(song)[tm.index];
+      sel = { kind: "melody", index: tm.index, string: pos ? pos.string : stringAt(tm) };
+      selByNav = true;
+      if (pos) player.preview(pos.midi, "guitar");
+      render();
+      say("Tablatura: números = traste · ↑↓ cambia de cuerda · Mayús+número = duración · Esc sale.");
+      return;
+    }
     const low = hit("lower");
     if (low) {
       e.preventDefault();
-      sel = { kind: "lower", bar: low.bar, step: low.step };
+      sel = { kind: "lower", bar: low.bar, step: low.step, ...(low.line1 !== undefined ? { string: stringAt(low) } : {}) };
       render();
       const r = resolveSteps(song, low.bar, stepsOf(low.bar), mode())[low.step];
       previewStep(r);

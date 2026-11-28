@@ -225,6 +225,13 @@
       if (s.kind === "S") return r;
       // a bass note typed by hand sounds even where there is no chord symbol
       if (mode !== "guitar" && ["B", "A", "T"].includes(s.kind) && s.midi !== undefined) return { ...r, midi: s.midi };
+      // frets typed in the tab (index 0 = 6th string, -1 = not played): exactly what is written
+      if (mode === "guitar" && s.frets) {
+        r.shape = s.frets.slice();
+        r.strings = shapeNotes(s.frets).map((n) => (s.kind === "X" ? { ...n, muted: true } : n));
+        if (!r.strings.length) return { ...r, kind: "S" };
+        return r;
+      }
       if (!ch) return { ...r, kind: "S" };
       if (mode === "guitar") {
         const shape = guitarShape(ch);

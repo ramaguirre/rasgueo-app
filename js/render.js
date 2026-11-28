@@ -4,7 +4,7 @@
 (function (R) {
   "use strict";
 
-  const { spell, KEY_NAMES, melodyTab, parseChord, guitarShape, writtenChord } = R.theory;
+  const { spell, KEY_NAMES, melodyTab, parseChord, guitarShape, writtenChord, songMelodyTab } = R.theory;
   const { melodyBars, display, noteLyrics } = R.model;
   const { barSteps, resolveSteps } = R.patterns;
 
@@ -80,7 +80,7 @@
     const fifths = song.key;
     const keyName = KEY_NAMES[fifths];
     let pendingTie = null; // melody note waiting for its tied continuation
-    const tabPos = song.mode === "guitar" && song.tab === "melody" ? melodyTab(song.melody.map((n) => n.midi)) : [];
+    const tabPos = song.mode === "guitar" && song.tab === "melody" ? songMelodyTab(song) : [];
 
     // title
     const svg = el.querySelector("svg");
@@ -272,12 +272,50 @@
           if (!bb) return;
           regions.push({ type: "melody", index: p.index, bar: b, t: p.t, x: bb.getX() - 3, y: top.getYForLine(-2), w: bb.getW() + 6, h: top.getYForLine(6) - top.getYForLine(-2), filler: !!p.filler });
         });
-        steps.forEach((s, i) => {
-          const n = lNotes[i];
+        // the lower staff: accordion steps, guitar tab steps, or the melody's tab
+        const tabMel = guitar && showTab && song.tab === "melody";
+        const tabLine = (str) => (bot ? bot.getYForLine(str - 1) : 0); // string 1 (high e) is the top line
+        const tabBox = (n) => {
+          // a tab note's area; a rest (ghost note) has no box, so give it a fixed one where it sits
           const bb = n?.getBoundingBox?.();
-          if (!bb || !bot) return;
-          regions.push({ type: "lower", bar: b, step: i, x: bb.getX() - 3, y: bot.getYForLine(-3), w: bb.getW() + 6, h: bot.getYForLine(guitar ? 8 : 7) - bot.getYForLine(-3), midiY: !guitar ? noteY(n) : null });
-        });
+          if (bb) return { x: bb.getX() - 3, w: bb.getW() + 6 };
+          const x = n?.getAbsoluteX?.();
+          return x === undefined ? null : { x: x - 4, w: 18 };
+        };
+        const tabArea = { y: tabLine(1) - 8, h: tabLine(6) - tabLine(1) + 16 };
+        if (tabMel) {
+          mel[b].forEach((p, i) => {
+            const box = tabBox(lNotes[i]);
+            if (!box || p.rest) return;
+            regions.push({ type: "tabmel", index: p.index, bar: b, ...box, ...tabArea, line1: tabLine(1), gap: tabLine(2) - tabLine(1) });
+          });
+        } else {
+          steps.forEach((st, i) => {
+            const n = lNotes[i];
+            if (!bot) return;
+            if (guitar) {
+              const box = tabBox(n);
+              if (box) regions.push({ type: "lower", bar: b, step: i, ...box, ...tabArea, line1: tabLine(1), gap: tabLine(2) - tabLine(1) });
+              return;
+            }
+            const bb = n?.getBoundingBox?.();
+            if (!bb) return;
+            regions.push({ type: "lower", bar: b, step: i, x: bb.getX() - 3, y: bot.getYForLine(-3), w: bb.getW() + 6, h: bot.getYForLine(7) - bot.getYForLine(-3), midiY: noteY(n) });
+          });
+        }
+        // the tab cursor: a box on the selected string of the selected note
+        if (guitar && showTab && sel.string) {
+          let n = null;
+          if (!tabMel && sel.kind === "lower" && sel.bar === b) n = lNotes[sel.step];
+          if (tabMel && sel.kind === "melody") { const i = mel[b].findIndex((p) => p.index === sel.index && p.first); if (i >= 0) n = lNotes[i]; }
+          const box = n ? tabBox(n) : null;
+          if (box) {
+            const r = document.createElementNS("http://www.w3.org/2000/svg", "rect");
+            const cy = tabLine(sel.string);
+            Object.entries({ x: box.x + 1, y: cy - 7, width: Math.max(14, box.w - 2), height: 14, fill: "none", stroke: SEL, "stroke-width": 1.8, rx: 2, class: "tabcursor" }).forEach(([k, v]) => r.setAttribute(k, v));
+            svg.appendChild(r);
+          }
+        }
         regions.push({ type: "bar", bar: b, x: bx, y: top.getYForLine(-1), w, h: top.getYForLine(5) - top.getYForLine(-1) });
 
         // ---- chord symbols above the melody, placed at their tick
