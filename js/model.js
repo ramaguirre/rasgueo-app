@@ -8,7 +8,7 @@
 (function (R) {
   "use strict";
 
-  const { splitTicks, parseChord, chordName } = R.theory;
+  const { splitTicks, parseChord, chordName, markTuplets } = R.theory;
   const { barTicks, beatTicks } = R.patterns;
 
   const MIN_BARS = 8;
@@ -144,8 +144,62 @@
           p += d.ticks;
         }
       }
+      markTuplets(pieces); // "3" brackets over triplet notes
     });
     return bars;
+  }
+
+  // ---------------------------------------------------------------- bars
+
+  /**
+   * Remove bar b: its slice of the melody (notes that cross its edges are shortened), its chords,
+   * hand edits and marks. Everything after it moves left.
+   */
+  function deleteBar(song, b) {
+    if (b < 0 || b >= song.bars.length) return;
+    const starts = barStarts(song);
+    const from = starts[b];
+    const to = from + song.barLengths[b];
+    let t = 0;
+    const out = [];
+    for (const n of song.melody) {
+      const s0 = t;
+      const e0 = t + n.dur;
+      t = e0;
+      const cut = Math.max(0, Math.min(e0, to) - Math.max(s0, from)); // the part inside the bar
+      if (n.dur - cut > 0) out.push({ ...n, dur: n.dur - cut });
+    }
+    song.melody = out;
+    song.bars.splice(b, 1);
+    if (b === 0 && song.pickup) song.pickup = 0; // the pickup bar itself was removed
+    layout(song);
+  }
+
+  /** Insert an empty bar before bar b (never before a pickup bar). A note held across the barline is split. */
+  function insertBar(song, b) {
+    b = Math.max(b, song.pickup > 0 ? 1 : 0);
+    const at = barStarts(song)[b] ?? song.melody.reduce((a, n) => a + n.dur, 0);
+    const len = barTicks(song.time);
+    const out = [];
+    let t = 0;
+    let placed = false;
+    for (const n of song.melody) {
+      const e = t + n.dur;
+      if (!placed && t >= at) { out.push({ midi: null, dur: len }); placed = true; }
+      if (!placed && t < at && e > at) {
+        // a note across the new barline: its first part, the empty bar, then the rest of it
+        out.push({ ...n, dur: at - t, tie: undefined });
+        out.push({ midi: null, dur: len });
+        out.push({ ...n, dur: e - at });
+        placed = true;
+      } else out.push(n);
+      t = e;
+    }
+    out.forEach((n) => { if (n.tie === undefined) delete n.tie; });
+    // past the end of the melody there is nothing to move: the bar is just added
+    song.melody = out;
+    song.bars.splice(b, 0, { chords: [], bass: null, guitar: null });
+    layout(song);
   }
 
   // ---------------------------------------------------------------- chord progression text
@@ -326,5 +380,5 @@
     return order;
   }
 
-  R.model = { firstFullBar, MIN_BARS, newSong, serialize, deserialize, melodyTicks, layout, barStarts, barAt, noteStarts, melodyBars, parseProgression, applyProgression, formatProgression, display, History, syllables, noteLyrics, lyricsText, playOrder };
+  R.model = { deleteBar, insertBar, firstFullBar, MIN_BARS, newSong, serialize, deserialize, melodyTicks, layout, barStarts, barAt, noteStarts, melodyBars, parseProgression, applyProgression, formatProgression, display, History, syllables, noteLyrics, lyricsText, playOrder };
 })(globalThis.Rasgueo = globalThis.Rasgueo || {});

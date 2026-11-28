@@ -11,7 +11,7 @@
 (function (R) {
   "use strict";
 
-  const { TPQ, spell, parseChord, splitTicks, durTicks, KEY_NAMES, melodyTab, guitarShape, writtenChord, songMelodyTab } = R.theory;
+  const { TPQ, spell, parseChord, splitTicks, durTicks, KEY_NAMES, melodyTab, guitarShape, writtenChord, songMelodyTab, markTuplets } = R.theory;
   const { layout, melodyBars, newSong, barStarts, syllables, lyricsText } = R.model;
   const { barSteps, resolveSteps, barTicks } = R.patterns;
 
@@ -31,7 +31,24 @@
     if (simple.length === 1) return LILY_DUR[simple[0].vf] + ".".repeat(simple[0].dots);
     if (ticks % TPQ === 0) return `4*${ticks / TPQ}`;
     if (ticks % (TPQ / 2) === 0) return `8*${ticks / (TPQ / 2)}`;
-    return `16*${ticks / (TPQ / 4)}`;
+    if (ticks % (TPQ / 4) === 0) return `16*${ticks / (TPQ / 4)}`;
+    return `1*${ticks}/${TPQ * 4}`; // any other length (e.g. a triplet span) as a fraction of a whole
+  }
+
+  /** Wrap the tokens of triplet pieces in "\\tuplet 3/2 { ... }" (pieces carry tupStart / tupStop). */
+  function tuplets(toks, pieces) {
+    return toks.map((t, i) => (pieces[i]?.tupStart ? "\\tuplet 3/2 { " : "") + t + (pieces[i]?.tupStop ? " }" : "")).join(" ");
+  }
+
+  /** A bar's steps cut into printable pieces, with triplet brackets marked across the bar. */
+  function stepPieces(steps) {
+    const out = [];
+    for (const s of steps) {
+      const parts = splitTicks(s.dur);
+      parts.forEach((d, k) => out.push({ s, k, d, ticks: d.ticks, n: parts.length }));
+    }
+    markTuplets(out);
+    return out;
   }
 
   function str(s) {
@@ -65,7 +82,7 @@
     out += "melodia = {\n  \\clef treble \\global " + partial + "\n";
     mel.forEach((pieces, b) => {
       const rc = repeatCommands(song, b);
-      out += "  " + (rc ? rc + " " : "") + pieces.map((p) => (p.rest ? "r" : lilyPitch(p.midi, fifths)) + LILY_DUR[p.vf] + ".".repeat(p.dots) + (p.tie ? "~" : "")).join(" ") + " |\n";
+      out += "  " + (rc ? rc + " " : "") + tuplets(pieces.map((p) => (p.rest ? "r" : lilyPitch(p.midi, fifths)) + LILY_DUR[p.vf] + ".".repeat(p.dots) + (p.tie ? "~" : "")), pieces) + " |\n";
     });
     const rcEnd = repeatCommands(song, mel.length);
     if (rcEnd) out += "  " + rcEnd + "\n";
@@ -159,39 +176,34 @@
 
   function accordionBar(song, b, fifths) {
     const steps = resolveSteps(song, b, barSteps(song, b, "accordion"), "accordion");
-    const toks = [];
-    for (const s of steps) {
-      const parts = splitTicks(s.dur);
-      parts.forEach((d, k) => {
-        const dur = LILY_DUR[d.vf] + ".".repeat(d.dots);
-        const tie = s.kind !== "S" && k < parts.length - 1 ? "~" : "";
-        if (s.kind === "S") toks.push("r" + dur);
-        else if (s.kind === "C") toks.push(`<${writtenChord(s.chord, song.bassNotation).map((m) => lilyPitch(m, fifths)).join(" ")}>${dur}${tie}${k === 0 ? `^"${s.chord.type}"` : ""}`);
-        else toks.push(lilyPitch(s.midi, fifths) + dur + tie + (s.kind === "T" && k === 0 ? '_"—"' : ""));
-      });
-    }
-    return toks.join(" ");
+    const pieces = stepPieces(steps);
+    const toks = pieces.map(({ s, k, d, n }) => {
+      const dur = LILY_DUR[d.vf] + ".".repeat(d.dots);
+      const tie = s.kind !== "S" && k < n - 1 ? "~" : "";
+      if (s.kind === "S") return "r" + dur;
+      if (s.kind === "C") return `<${writtenChord(s.chord, song.bassNotation).map((m) => lilyPitch(m, fifths)).join(" ")}>${dur}${tie}${k === 0 ? `^"${s.chord.type}"` : ""}`;
+      return lilyPitch(s.midi, fifths) + dur + tie + (s.kind === "T" && k === 0 ? '_"—"' : "");
+    });
+    return tuplets(toks, pieces);
   }
 
   function guitarBar(song, b, fifths) {
     const steps = resolveSteps(song, b, barSteps(song, b, "guitar"), "guitar");
-    const toks = [];
-    for (const s of steps) {
-      splitTicks(s.dur).forEach((d, k) => {
-        const dur = LILY_DUR[d.vf] + ".".repeat(d.dots);
-        if (s.kind === "S" || k > 0) { toks.push("r" + dur); return; }
-        const notes = s.strings.slice().sort((a, c) => c.string - a.string).map((n) => `${lilyPitch(n.midi, fifths)}\\${n.string}`).join(" ");
-        const mark = s.kind === "v" ? '^"↓"' : s.kind === "^" ? '^"↑"' : "";
-        toks.push((s.kind === "X" ? "\\xNote " : "") + `<${notes}>${dur}${mark}`);
-      });
-    }
-    return toks.join(" ");
+    const pieces = stepPieces(steps);
+    const toks = pieces.map(({ s, k, d }) => {
+      const dur = LILY_DUR[d.vf] + ".".repeat(d.dots);
+      if (s.kind === "S" || k > 0) return "r" + dur;
+      const notes = s.strings.slice().sort((a, c) => c.string - a.string).map((n) => `${lilyPitch(n.midi, fifths)}\\${n.string}`).join(" ");
+      const mark = s.kind === "v" ? '^"↓"' : s.kind === "^" ? '^"↑"' : "";
+      return (s.kind === "X" ? "\\xNote " : "") + `<${notes}>${dur}${mark}`;
+    });
+    return tuplets(toks, pieces);
   }
 
   function melodyTabBar(pieces, fifths, tabPos) {
     // the string number (\\2) makes LilyPond use the same positions as the editor
     // sounding pitch (an octave below the written melody) plus the string number
-    return pieces.map((p) => (p.rest ? "r" : lilyPitch(tabPos[p.index].midi, fifths)) + LILY_DUR[p.vf] + ".".repeat(p.dots) + (p.rest ? "" : `\\${tabPos[p.index].string}`) + (p.tie ? "~" : "")).join(" ");
+    return tuplets(pieces.map((p) => (p.rest ? "r" : lilyPitch(tabPos[p.index].midi, fifths)) + LILY_DUR[p.vf] + ".".repeat(p.dots) + (p.rest ? "" : `\\${tabPos[p.index].string}`) + (p.tie ? "~" : "")), pieces);
   }
 
   // ---------------------------------------------------------------- import

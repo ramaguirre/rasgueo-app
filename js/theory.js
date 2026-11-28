@@ -348,7 +348,8 @@
   // ---------------------------------------------------------------- durations
 
   /** Ticks of a duration code: 1 whole, 2 half, 4 quarter, 8 eighth, 16 sixteenth, 32; with dots. */
-  function durTicks(code, dots = 0) {
+  function durTicks(code, dots = 0, triplet = false) {
+    if (triplet) return (TPQ * 4 * 2) / (code * 3); // two thirds of the value, no dots
     let t = (TPQ * 4) / code;
     let add = t;
     for (let i = 0; i < dots; i++) { add /= 2; t += add; }
@@ -359,11 +360,36 @@
     [96, "w", 0], [72, "h", 1], [48, "h", 0], [36, "q", 1], [24, "q", 0],
     [18, "8", 1], [12, "8", 0], [9, "16", 1], [6, "16", 0], [3, "32", 0],
   ];
+  // Triplet values: two thirds of a normal value (three in the time of two). With 24 ticks a
+  // quarter, every normal length is a multiple of 3 ticks and no triplet length is, so the
+  // length alone says whether a note is a triplet: nothing else needs storing.
+  const TRIPLET_TABLE = [[64, "w"], [32, "h"], [16, "q"], [8, "8"], [4, "16"]];
 
-  /** Split ticks into printable values (largest first): [{vf: "q", dots: 1, ticks: 36}]. */
+  /** Is this length a triplet value (or a sum of them)? */
+  function isTriplet(ticks) {
+    return ticks % 3 !== 0;
+  }
+
+  /** The written (nominal) value of a triplet length: 8 ticks is drawn as an eighth inside a "3". */
+  function tripletNominal(ticks) {
+    const d = TRIPLET_TABLE.find(([t]) => t === ticks);
+    return d ? { vf: d[1], dots: 0, ticks, triplet: true, nominal: (ticks * 3) / 2 } : null;
+  }
+
+  /**
+   * Split ticks into printable values (largest first): [{vf: "q", dots: 1, ticks: 36}].
+   * Triplet lengths come out as triplet values ({vf: "8", ticks: 8, triplet: true}).
+   */
   function splitTicks(ticks) {
     const out = [];
     let left = ticks;
+    // the triplet part first, so what remains is a normal (multiple-of-3) length
+    while (left > 0 && isTriplet(left)) {
+      const d = TRIPLET_TABLE.find(([t]) => t <= left && !isTriplet(left - t)) || TRIPLET_TABLE.find(([t]) => t <= left);
+      if (!d) break;
+      out.push(tripletNominal(d[0]));
+      left -= d[0];
+    }
     while (left > 0) {
       const d = DUR_TABLE.find(([t]) => t <= left);
       if (!d) break; // remainder smaller than a 32nd: dropped
@@ -375,8 +401,37 @@
 
   /** Is this tick count one printable value (no tie needed)? */
   function isSimpleDur(ticks) {
-    return DUR_TABLE.some(([t]) => t === ticks);
+    return DUR_TABLE.some(([t]) => t === ticks) || TRIPLET_TABLE.some(([t]) => t === ticks);
   }
 
-  R.theory = { songMelodyTab, identifyChord, writtenChord, TPQ, KEY_NAMES, keyAlterations, spell, parsePitch, pitchName, pcName, QUALITIES, parseChord, chordName, BASS_LOW, CHORD_LOW, bassMidi, bassPc, stradChord, GUITAR_TUNING, guitarShape, shapeNotes, melodyTab, durTicks, splitTicks, isSimpleDur };
+  /**
+   * Mark triplet groups in a bar's sequence of printable pieces ({ticks}): consecutive triplet
+   * pieces form one "3" bracket, closed when they add up to two of their largest written value
+   * (three triplet eighths = one quarter) or when a normal value follows. Sets p.tuplet = group
+   * number, p.tupStart and p.tupStop. Returns the groups as arrays of indexes.
+   */
+  function markTuplets(pieces) {
+    const groups = [];
+    let cur = null;
+    let sum = 0;
+    let unit = 0;
+    const close = () => { if (cur) { groups.push(cur); cur = null; sum = 0; unit = 0; } };
+    pieces.forEach((p, i) => {
+      if (!isTriplet(p.ticks)) { close(); return; }
+      if (!cur) cur = [];
+      cur.push(i);
+      sum += p.ticks;
+      unit = Math.max(unit, (p.ticks * 3) / 2);
+      if (sum % (2 * unit) === 0 || sum % 24 === 0) close();
+    });
+    close();
+    groups.forEach((g, k) => g.forEach((i, j) => {
+      pieces[i].tuplet = k;
+      pieces[i].tupStart = j === 0;
+      pieces[i].tupStop = j === g.length - 1;
+    }));
+    return groups;
+  }
+
+  R.theory = { isTriplet, tripletNominal, markTuplets, songMelodyTab, identifyChord, writtenChord, TPQ, KEY_NAMES, keyAlterations, spell, parsePitch, pitchName, pcName, QUALITIES, parseChord, chordName, BASS_LOW, CHORD_LOW, bassMidi, bassPc, stradChord, GUITAR_TUNING, guitarShape, shapeNotes, melodyTab, durTicks, splitTicks, isSimpleDur };
 })(globalThis.Rasgueo = globalThis.Rasgueo || {});

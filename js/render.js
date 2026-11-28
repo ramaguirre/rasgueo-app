@@ -4,7 +4,7 @@
 (function (R) {
   "use strict";
 
-  const { spell, KEY_NAMES, melodyTab, parseChord, guitarShape, writtenChord, songMelodyTab } = R.theory;
+  const { spell, KEY_NAMES, melodyTab, parseChord, guitarShape, writtenChord, songMelodyTab, isTriplet, tripletNominal, markTuplets } = R.theory;
   const { melodyBars, display, noteLyrics } = R.model;
   const { barSteps, resolveSteps } = R.patterns;
 
@@ -158,6 +158,15 @@
           return n;
         });
         const voiceM = new VF.Voice({ num_beats: song.barLengths[b] / 3, beat_value: 32 }).setMode(VF.Voice.Mode.SOFT);
+        // "3" brackets: made before the notes join the voice, so their time is scaled (three in two)
+        const tuplets = [];
+        const bracket = (notes, pieces) => {
+          markTuplets(pieces).forEach((g) => {
+            const ns = g.map((i) => notes[i]).filter(Boolean);
+            if (ns.length) tuplets.push(new VF.Tuplet(ns, { num_notes: 3, notes_occupied: 2, bracketed: true }));
+          });
+        };
+        bracket(mNotes, mel[b]);
         voiceM.addTickables(mNotes);
 
         // ---- lower voice (accordion left hand or guitar tab)
@@ -210,6 +219,8 @@
         let voiceL = null;
         if (lNotes.length) {
           voiceL = new VF.Voice({ num_beats: song.barLengths[b] / 3, beat_value: 32 }).setMode(VF.Voice.Mode.SOFT);
+          const lowPieces = song.tab === "melody" && guitar ? mel[b] : steps.map((st) => ({ ticks: st.dur }));
+          bracket(lNotes, lowPieces);
           voiceL.addTickables(lNotes);
           voices.push(voiceL);
         }
@@ -222,6 +233,7 @@
         fmt.format(voices, Math.max(20, bx + w - startX - 14));
         voiceM.draw(ctx, top);
         if (voiceL) voiceL.draw(ctx, bot);
+        tuplets.forEach((tp) => tp.setContext(ctx).draw());
         // VexFlow attaches dots to stemmed tab notes but does not draw them: put them beside the stem
         if (guitar) {
           for (const n of lNotes) {
@@ -431,6 +443,7 @@
   }
 
   function durOf(ticks) {
+    if (isTriplet(ticks)) { const t3 = tripletNominal(ticks); if (t3) return { vf: t3.vf, dots: 0 }; }
     const T = { 96: ["w", 0], 72: ["h", 1], 48: ["h", 0], 36: ["q", 1], 24: ["q", 0], 18: ["8", 1], 12: ["8", 0], 9: ["16", 1], 6: ["16", 0], 3: ["32", 0] };
     const d = T[ticks];
     if (d) return { vf: d[0], dots: d[1] };

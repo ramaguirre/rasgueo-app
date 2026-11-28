@@ -12,7 +12,7 @@
 (function (R) {
   "use strict";
 
-  const { TPQ, spell, parseChord, QUALITIES, splitTicks, melodyTab, guitarShape, writtenChord, songMelodyTab } = R.theory;
+  const { TPQ, spell, parseChord, QUALITIES, splitTicks, melodyTab, guitarShape, writtenChord, songMelodyTab, isTriplet, markTuplets } = R.theory;
   const { layout, melodyBars, newSong, noteLyrics, lyricsText } = R.model;
   const { barSteps, resolveSteps, barTicks } = R.patterns;
   const { esc, parseXml, q } = R.xml;
@@ -54,7 +54,7 @@
     return x + "</harmony>";
   }
 
-  function noteXml({ midi, ticks, vf, dots, tieStart, tieStop, voice, staff, chord, fifths, extra = "", notehead = "", technical = "", arpeggio = "", lyric = null }) {
+  function noteXml({ midi, ticks, vf, dots, tieStart, tieStop, voice, staff, chord, fifths, extra = "", notehead = "", technical = "", arpeggio = "", lyric = null, tup = null }) {
     let x = "<note>";
     if (chord) x += "<chord/>";
     x += midi === null ? "<rest/>" : pitchXml(midi, fifths);
@@ -62,9 +62,12 @@
     if (tieStop) x += '<tie type="stop"/>';
     if (tieStart) x += '<tie type="start"/>';
     x += `<voice>${voice}</voice><type>${TYPE[vf]}</type>` + "<dot/>".repeat(dots);
+    // a triplet note: three in the time of two
+    if (isTriplet(ticks)) x += "<time-modification><actual-notes>3</actual-notes><normal-notes>2</normal-notes></time-modification>";
     if (notehead) x += `<notehead>${notehead}</notehead>`;
     if (staff) x += `<staff>${staff}</staff>`;
-    const nots = (tieStop ? '<tied type="stop"/>' : "") + (tieStart ? '<tied type="start"/>' : "") + arpeggio +
+    const bracket = tup && !chord ? (tup.tupStart ? '<tuplet type="start" bracket="yes"/>' : "") + (tup.tupStop ? '<tuplet type="stop"/>' : "") : "";
+    const nots = (tieStop ? '<tied type="stop"/>' : "") + (tieStart ? '<tied type="start"/>' : "") + bracket + arpeggio +
       (technical ? `<technical>${technical}</technical>` : "") + extra;
     if (nots) x += `<notations>${nots}</notations>`;
     if (lyric) x += `<lyric number="1"><syllabic>${lyric.syllabic}</syllabic><text>${esc(lyric.text)}</text></lyric>`;
@@ -125,7 +128,7 @@
           x += harmonyXml(c.sym, Math.max(0, c.t - p.t), fifths, guitar && song.diagrams !== false);
         }
         const lyric = p.first && !p.rest ? lyr[p.index] : null;
-        x += noteXml({ midi: p.rest ? null : p.midi, ticks: p.ticks, vf: p.vf, dots: p.dots, tieStart: p.tie, tieStop: prevTie && !p.rest, voice: 1, staff: guitar ? 0 : 1, fifths, lyric });
+        x += noteXml({ midi: p.rest ? null : p.midi, ticks: p.ticks, vf: p.vf, dots: p.dots, tieStart: p.tie, tieStop: prevTie && !p.rest, voice: 1, staff: guitar ? 0 : 1, fifths, lyric, tup: p });
         prevTie = p.tie;
       }
       if (!guitar) {
@@ -174,21 +177,30 @@
       (bar.repeatEnd ? '<repeat direction="backward"/>' : "") + "</barline>";
   }
 
+  /** A bar's steps cut into printable pieces, with triplet brackets marked across the whole bar. */
+  function stepPieces(steps) {
+    const out = [];
+    for (const s of steps) {
+      const parts = splitTicks(s.dur);
+      parts.forEach((d, k) => out.push({ s, k, d, ticks: d.ticks, n: parts.length }));
+    }
+    markTuplets(out);
+    return out;
+  }
+
   function accordionBar(song, b, fifths) {
     let x = "";
     const steps = resolveSteps(song, b, barSteps(song, b, "accordion"), "accordion");
-    for (const s of steps) {
-      const parts = splitTicks(s.dur);
-      parts.forEach((d, k) => {
-        const tieStart = s.kind !== "S" && k < parts.length - 1;
-        const tieStop = s.kind !== "S" && k > 0;
-        if (k === 0 && s.kind === "C") x += words(s.chord.type, "above", 2);
-        if (k === 0 && s.kind === "T") x += words("—", "below", 2);
-        if (s.kind === "S") x += noteXml({ midi: null, ticks: d.ticks, vf: d.vf, dots: d.dots, voice: 5, staff: 2, fifths });
-        else if (s.kind === "C") {
-          writtenChord(s.chord, song.bassNotation).forEach((m, i) => (x += noteXml({ midi: m, ticks: d.ticks, vf: d.vf, dots: d.dots, voice: 5, staff: 2, chord: i > 0, tieStart, tieStop, fifths })));
-        } else x += noteXml({ midi: s.midi, ticks: d.ticks, vf: d.vf, dots: d.dots, voice: 5, staff: 2, tieStart, tieStop, fifths });
-      });
+    for (const p of stepPieces(steps)) {
+      const { s, k, d } = p;
+      const tieStart = s.kind !== "S" && k < p.n - 1;
+      const tieStop = s.kind !== "S" && k > 0;
+      if (k === 0 && s.kind === "C") x += words(s.chord.type, "above", 2);
+      if (k === 0 && s.kind === "T") x += words("—", "below", 2);
+      if (s.kind === "S") x += noteXml({ midi: null, ticks: d.ticks, vf: d.vf, dots: d.dots, voice: 5, staff: 2, fifths, tup: p });
+      else if (s.kind === "C") {
+        writtenChord(s.chord, song.bassNotation).forEach((m, i) => (x += noteXml({ midi: m, ticks: d.ticks, vf: d.vf, dots: d.dots, voice: 5, staff: 2, chord: i > 0, tieStart, tieStop, fifths, tup: p })));
+      } else x += noteXml({ midi: s.midi, ticks: d.ticks, vf: d.vf, dots: d.dots, voice: 5, staff: 2, tieStart, tieStop, fifths, tup: p });
     }
     return x;
   }
@@ -196,17 +208,15 @@
   function guitarBar(song, b, fifths) {
     let x = "";
     const steps = resolveSteps(song, b, barSteps(song, b, "guitar"), "guitar");
-    for (const s of steps) {
-      const parts = splitTicks(s.dur);
-      parts.forEach((d, k) => {
-        if (s.kind === "S" || k > 0) { x += noteXml({ midi: null, ticks: d.ticks, vf: d.vf, dots: d.dots, voice: 1, fifths }); return; }
-        const strum = s.kind === "v" ? '<arpeggiate direction="up"/>' : s.kind === "^" ? '<arpeggiate direction="down"/>' : "";
-        s.strings.slice().sort((a, c) => c.string - a.string).forEach((n, i) => {
-          x += noteXml({
-            midi: n.midi, ticks: d.ticks, vf: d.vf, dots: d.dots, voice: 1, chord: i > 0, fifths,
-            notehead: s.kind === "X" ? "x" : "", arpeggio: i === 0 ? strum : "",
-            technical: `<string>${n.string}</string><fret>${n.fret}</fret>`,
-          });
+    for (const p of stepPieces(steps)) {
+      const { s, k, d } = p;
+      if (s.kind === "S" || k > 0) { x += noteXml({ midi: null, ticks: d.ticks, vf: d.vf, dots: d.dots, voice: 1, fifths, tup: p }); continue; }
+      const strum = s.kind === "v" ? '<arpeggiate direction="up"/>' : s.kind === "^" ? '<arpeggiate direction="down"/>' : "";
+      s.strings.slice().sort((a, c) => c.string - a.string).forEach((n, i) => {
+        x += noteXml({
+          midi: n.midi, ticks: d.ticks, vf: d.vf, dots: d.dots, voice: 1, chord: i > 0, fifths,
+          notehead: s.kind === "X" ? "x" : "", arpeggio: i === 0 ? strum : "",
+          technical: `<string>${n.string}</string><fret>${n.fret}</fret>`, tup: p,
         });
       });
     }
@@ -217,9 +227,9 @@
     const pos = songMelodyTab(song);
     let x = "";
     for (const p of pieces) {
-      if (p.rest) { x += noteXml({ midi: null, ticks: p.ticks, vf: p.vf, dots: p.dots, voice: 1, fifths }); continue; }
+      if (p.rest) { x += noteXml({ midi: null, ticks: p.ticks, vf: p.vf, dots: p.dots, voice: 1, fifths, tup: p }); continue; }
       const t = pos[p.index];
-      x += noteXml({ midi: t.midi, ticks: p.ticks, vf: p.vf, dots: p.dots, voice: 1, fifths, technical: `<string>${t.string}</string><fret>${t.fret}</fret>` });
+      x += noteXml({ midi: t.midi, ticks: p.ticks, vf: p.vf, dots: p.dots, voice: 1, fifths, technical: `<string>${t.string}</string><fret>${t.fret}</fret>`, tup: p });
     }
     return x;
   }

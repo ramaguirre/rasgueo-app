@@ -3,8 +3,8 @@
 (function (R) {
   "use strict";
 
-  const { TPQ, KEY_NAMES, durTicks, parseChord, chordName, pcName, bassMidi, spell, identifyChord, GUITAR_TUNING, songMelodyTab } = R.theory;
-  const { newSong, layout, serialize, deserialize, History, applyProgression, formatProgression, barStarts, noteStarts, barAt, display, syllables, firstFullBar } = R.model;
+  const { TPQ, KEY_NAMES, durTicks, parseChord, chordName, pcName, bassMidi, spell, identifyChord, GUITAR_TUNING, songMelodyTab, isTriplet } = R.theory;
+  const { newSong, layout, serialize, deserialize, History, applyProgression, formatProgression, barStarts, noteStarts, barAt, display, syllables, firstFullBar, deleteBar, insertBar } = R.model;
   const { PRESETS, parsePattern, findPattern, patternAt, barSteps, resolveSteps, barTicks, beatTicks } = R.patterns;
   const { renderSong } = R.render;
   const { Player } = R.audio;
@@ -44,7 +44,7 @@
   const history = new History();
   let sel = { kind: "melody", index: song.melody.length - 1 };
   let selByNav = false; // true when the selection was made by clicking/arrows (then a duration key changes that note)
-  let dur = { code: 4, dots: 0 };
+  let dur = { code: 4, dots: 0, trip: false }; // trip: triplet mode (two thirds of the value)
   let octave = 4;
   let view = null; // last render: {regions, svg}
   const player = new Player();
@@ -99,7 +99,7 @@
   function mode() { return song.mode === "guitar" ? "guitar" : "accordion"; }
   function lowerKey() { return song.mode === "guitar" ? "guitar" : "bass"; }
   function patKey() { return song.mode === "guitar" ? "guitarPattern" : "pattern"; }
-  function curTicks() { return durTicks(dur.code, dur.dots); }
+  function curTicks() { return durTicks(dur.code, dur.trip ? 0 : dur.dots, dur.trip); }
 
   function currentBar() {
     if (sel.kind === "lower" || sel.kind === "chord") return sel.bar;
@@ -327,10 +327,11 @@
     syncProgression();
     const p = patternAt(song, currentBar(), mode());
     const d = DURS.find((x) => x.code === dur.code);
-    $("status-right").textContent = `${song.mode === "guitar" ? "Guitarra" : "Acordeón"} · ${p.name} · compás ${barLabel(currentBar())} · octava ${octave} · ${d.name}${dur.dots ? " con puntillo" : ""}`;
+    $("status-right").textContent = `${song.mode === "guitar" ? "Guitarra" : "Acordeón"} · ${p.name} · compás ${barLabel(currentBar())} · octava ${octave} · ${d.name}${dur.trip ? " de tresillo" : dur.dots ? " con puntillo" : ""}`;
     $("oct").textContent = octave;
     document.querySelectorAll("#durs button").forEach((b) => b.classList.toggle("on", Number(b.dataset.code) === dur.code));
-    $("btn-dot").classList.toggle("on", dur.dots > 0);
+    $("btn-dot").classList.toggle("on", dur.dots > 0 && !dur.trip);
+    $("btn-trip").classList.toggle("on", dur.trip);
     updateSelPanel();
     updatePatternPanel();
     updateBarPanel();
@@ -419,8 +420,8 @@
     const ta = $("pat-text");
     if (document.activeElement !== ta) ta.value = p.text;
     $("pat-legend").innerHTML = mode() === "guitar"
-      ? "<b>v</b> abajo · <b>^</b> arriba · <b>X</b> chasquido · <b>B</b> bajo · <b>A</b> alterno · <b>S</b> silencio — con duración: v8 ^16 B4 X8.  «|» separa compases."
-      : "<b>B</b> bajo · <b>A</b> alterno (cruzado) · <b>T</b> contrabajo · <b>C</b> acorde · <b>S</b> silencio — con duración: B4 C8 A4. «|» separa compases.";
+      ? "<b>v</b> abajo · <b>^</b> arriba · <b>X</b> chasquido · <b>B</b> bajo · <b>A</b> alterno · <b>S</b> silencio — con duración: v8 ^16 B4 X8 (8t = tresillo).  «|» separa compases."
+      : "<b>B</b> bajo · <b>A</b> alterno (cruzado) · <b>T</b> contrabajo · <b>C</b> acorde · <b>S</b> silencio — con duración: B4 C8 A4 (C8t = tresillo). «|» separa compases.";
     const here = $("pat-here");
     if (document.activeElement !== here) patternOptions(here, song.bars[b]?.[patKey()] || "", true);
     $("pat-here-label").textContent = `Desde el compás ${barLabel(b)}:`;
@@ -735,6 +736,7 @@
       if (e.key === "Enter") { e.preventDefault(); closeChordEditor(true); }
       else if (e.key === "Tab") { e.preventDefault(); closeChordEditor(true, true); }
       else if (e.key === "Escape") { e.preventDefault(); closeChordEditor(false); }
+      else if (e.key === "Delete") { e.preventDefault(); chordEdit.value = ""; closeChordEditor(true); } // Supr: delete the chord
       return;
     }
     const ctrl = e.ctrlKey || e.metaKey;
@@ -742,6 +744,8 @@
     if (typing(e)) return;
     if (ctrl && e.code === "KeyZ") { e.preventDefault(); e.shiftKey ? redo() : undo(); return; }
     if (ctrl && e.code === "KeyY") { e.preventDefault(); redo(); return; }
+    if (ctrl && (e.key === "Delete" || e.key === "Backspace")) { e.preventDefault(); removeBar(); return; }
+    if (ctrl && e.key === "Insert") { e.preventDefault(); addBar(); return; }
     if (ctrl || e.altKey) return;
 
     const lower = sel.kind === "lower";
@@ -759,7 +763,7 @@
       const dd = DURS.find((x) => x.key === digit[2]);
       if (dd) {
         e.preventDefault();
-        dur = { code: dd.code, dots: 0 };
+        dur = { code: dd.code, dots: 0, trip: dur.trip };
         if (lower) setLowerDur(curTicks()); else setNoteDur();
         updateStatus();
       }
@@ -771,15 +775,17 @@
     const d = DURS.find((x) => x.key === k);
     if (d) {
       e.preventDefault();
-      dur = { code: d.code, dots: 0 };
+      dur = { code: d.code, dots: 0, trip: dur.trip };
       if (lower) setLowerDur(curTicks());
       else if (selByNav && sel.index >= 0) setNoteDur();
       updateStatus();
       return;
     }
+    if (k === "3" && !(sel.string && mode() === "guitar")) { e.preventDefault(); toggleTriplet(); return; }
     if (k === "." || e.code === "NumpadDecimal") {
       e.preventDefault();
       dur.dots = dur.dots ? 0 : 1;
+      dur.trip = false;
       if (lower) setLowerDur(curTicks());
       else if (selByNav && sel.index >= 0) setNoteDur();
       updateStatus();
@@ -826,6 +832,52 @@
     sel = { kind: "lower", bar, step, ...(sel.string ? { string: sel.string } : {}) };
     render();
     if (sound) previewStep(resolveSteps(song, bar, stepsOf(bar), mode())[step]);
+  }
+
+  /**
+   * Triplets: "3" turns triplet mode on or off for the next notes. A note you selected by hand
+   * (or the selected accompaniment step) is turned into a triplet value, or back.
+   */
+  function toggleTriplet() {
+    const flip = (t) => {
+      if ([96, 48, 24, 12, 6].includes(t)) return (t * 2) / 3; // to a triplet: two thirds
+      if (isTriplet(t) && [64, 32, 16, 8, 4].includes(t)) return (t * 3) / 2; // back to normal
+      return null;
+    };
+    if (sel.kind === "lower") {
+      const s0 = stepsOf(sel.bar)[sel.step];
+      const t = s0 && flip(s0.dur);
+      if (t) setLowerDur(t);
+      dur.trip = !!(t && isTriplet(t));
+    } else if (selByNav && song.melody[sel.index]) {
+      const n = song.melody[sel.index];
+      const t = flip(n.dur);
+      if (!t) { say("Solo valores simples (sin puntillo) pasan a tresillo.", true); return; }
+      commit(() => { n.dur = t; }, { quiet: true });
+      dur.trip = isTriplet(t);
+    } else dur.trip = !dur.trip;
+    if (dur.trip) dur.dots = 0;
+    say(dur.trip ? "Tresillo: tres notas en el tiempo de dos (vuelve a pulsar 3 para salir)." : "Valores normales.");
+    updateStatus();
+  }
+
+  /** Delete the cursor's bar (notes, chords, accompaniment, marks); the rest moves left. */
+  function removeBar() {
+    const b = currentBar();
+    if (song.bars.length <= 1) return;
+    commit(() => deleteBar(song, b));
+    sel = { kind: "melody", index: Math.min(lastMelodyIndexBefore(Math.max(0, b - 1)), song.melody.length - 1) };
+    render();
+    say(`Compás ${barLabel(b)} borrado.`);
+  }
+
+  /** Insert an empty bar before the cursor's bar. */
+  function addBar() {
+    const b = Math.max(currentBar(), song.pickup ? 1 : 0);
+    commit(() => insertBar(song, b));
+    sel = { kind: "melody", index: lastMelodyIndexBefore(b - 1) };
+    render();
+    say(`Compás vacío insertado (compás ${barLabel(b)}).`);
   }
 
   function lastMelodyIndexBefore(b) {
@@ -972,14 +1024,17 @@
       b.title = `${d.name} (${d.key})`;
       b.innerHTML = `<b>${d.glyph}</b><small>${d.key}</small>`;
       b.onclick = () => {
-        dur = { code: d.code, dots: 0 };
+        dur = { code: d.code, dots: 0, trip: dur.trip };
         if (sel.kind === "lower") setLowerDur(curTicks());
         else if (selByNav && sel.index >= 0) setNoteDur();
         updateStatus();
       };
       $("durs").appendChild(b);
     });
-    $("btn-dot").onclick = () => { dur.dots = dur.dots ? 0 : 1; if (selByNav && sel.kind === "melody" && sel.index >= 0) setNoteDur(); updateStatus(); };
+    $("btn-dot").onclick = () => { dur.dots = dur.dots ? 0 : 1; dur.trip = false; if (selByNav && sel.kind === "melody" && sel.index >= 0) setNoteDur(); updateStatus(); };
+    $("btn-trip").onclick = toggleTriplet;
+    $("btn-del-bar").onclick = removeBar;
+    $("btn-ins-bar").onclick = addBar;
     $("btn-rest").onclick = () => insertNote(null);
     $("btn-tie").onclick = () => toggleTie();
     $("oct-down").onclick = () => { octave = Math.max(1, octave - 1); buildPiano(); updateStatus(); };

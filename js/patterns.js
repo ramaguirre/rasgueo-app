@@ -8,7 +8,7 @@
 //               B = bajo           A = bajo alterno     S = silencio
 //
 // Each step is a letter plus a duration: 4 quarter, 8 eighth, 16 sixteenth, 2 half, a dot for
-// dotted ("C4."). Bars are separated by "|"; the pattern cycles bar by bar while the chord stays
+// dotted ("C4."), a "t" for a triplet ("C8t": three of them fill a quarter). Bars are separated by "|"; the pattern cycles bar by bar while the chord stays
 // the same, and restarts from its first bar when the chord changes.
 //
 //   vals:  "B4 C4 C4 | A4 C4 C4"
@@ -71,14 +71,15 @@
     if (!bars.length) throw new Error("Patrón vacío");
     return bars.map((bar) =>
       bar.split(/\s+/).map((tok) => {
-        const m = /^([A-Za-z^]+?)(1|2|4|8|16|32)(\.*)$/.exec(tok);
-        if (!m) throw new Error(`No entiendo "${tok}" (ej.: B4, C8, v16, A4.)`);
+        const m = /^([A-Za-z^]+?)(1|2|4|8|16|32)(\.*|t)$/.exec(tok);
+        if (!m) throw new Error(`No entiendo "${tok}" (ej.: B4, C8, v16, A4., C8t)`);
         let kind = m[1];
         if (mode !== "guitar") kind = kind.toUpperCase();
         if (mode === "guitar" && kind === "V") kind = "v";
         if (mode === "guitar" && kind === "x") kind = "X";
         if (!kinds.includes(kind)) throw new Error(`"${kind}" no es un paso válido (${kinds.join(" ")})`);
-        return { kind, dur: durTicks(parseInt(m[2], 10), m[3].length) };
+        const trip = m[3] === "t"; // "C8t": a triplet eighth
+        return { kind, dur: durTicks(parseInt(m[2], 10), trip ? 0 : m[3].length, trip) };
       }),
     );
   }
@@ -89,7 +90,8 @@
       .map((bar) =>
         bar
           .map((s) => {
-            for (const [t, c] of Object.entries(rev)) {
+            for (const [, c] of Object.entries(rev)) {
+              if (durTicks(parseInt(c, 10), 0, true) === s.dur) return s.kind + c + "t";
               for (let dots = 0; dots <= 2; dots++) {
                 if (durTicks(parseInt(c, 10), dots) === s.dur) return s.kind + c + ".".repeat(dots);
               }

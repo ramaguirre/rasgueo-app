@@ -89,6 +89,7 @@
         <div class="durs" id="durs"></div>
         <div class="row">
           <button id="btn-dot" title="Puntillo (.)">puntillo ·</button>
+          <button id="btn-trip" title="Tresillo (3): tres notas en el tiempo de dos">tresillo 3</button>
           <button id="btn-rest" title="Silencio (0)">silencio 0</button>
           <button id="btn-tie" title="Ligar con la siguiente (+)">ligadura +</button>
         </div>
@@ -110,6 +111,10 @@
           <button data-mark="repeatEnd" title="Vuelve atrás al final de este compás">fin 𝄇<small>repetición</small></button>
           <button data-mark="ending1" title="Primera casilla: se toca la primera vez">1.<small>1ª casilla</small></button>
           <button data-mark="ending2" title="Segunda casilla: se toca al repetir">2.<small>2ª casilla</small></button>
+        </div>
+        <div class="row">
+          <button id="btn-ins-bar" title="Ctrl + Insert">Insertar compás antes</button>
+          <button id="btn-del-bar" title="Ctrl + Supr">Borrar compás</button>
         </div>
       </div>
       <div class="panel" id="panel-pattern">
@@ -141,7 +146,7 @@
         <h4>Duración (antes de la nota)</h4>
         <p><kbd>1</kbd> redonda · <kbd>2</kbd> blanca · <kbd>4</kbd> negra · <kbd>8</kbd> corchea · <kbd>6</kbd> semicorchea · <kbd>.</kbd> puntillo<br>
         Con una nota seleccionada a mano, la duración cambia esa nota.</p>
-        <p><kbd>0</kbd> silencio · <kbd>+</kbd> ligadura · <kbd>←</kbd><kbd>→</kbd> moverse · <kbd>↑</kbd><kbd>↓</kbd> semitono (<kbd>Ctrl</kbd>: octava) · <kbd>⌫</kbd> borrar</p>
+        <p><kbd>3</kbd> tresillo (tres notas en el tiempo de dos; vuelve a pulsar para salir; con una nota seleccionada, la cambia) · <kbd>0</kbd> silencio · <kbd>+</kbd> ligadura · <kbd>←</kbd><kbd>→</kbd> moverse · <kbd>↑</kbd><kbd>↓</kbd> semitono (<kbd>Ctrl</kbd>: octava) · <kbd>⌫</kbd> borrar</p>
       </div>
       <div>
         <h4>Acordes</h4>
@@ -153,6 +158,8 @@
         <p><b>Bajo nota a nota:</b> una tecla de piano escribe ese bajo y pasa al paso siguiente; varias teclas juntas escriben un botón de acorde. <kbd>Mayús</kbd>+<kbd>Supr</kbd> vacía el compás para escribirlo desde cero (elige la duración antes de cada nota).</p>
         <h4>Tablatura (clic en un número)</h4>
         <p>Números = traste (dos rápidos: 1 2 = traste 12) · <kbd>↑</kbd><kbd>↓</kbd> otra cuerda (en la tablatura de la melodía, la misma nota en otra cuerda) · <kbd>←</kbd><kbd>→</kbd> otra nota · <kbd>Supr</kbd> quita la nota de esa cuerda · <kbd>Mayús</kbd>+número = duración · una tecla de piano pone esa nota · <kbd>Esc</kbd> sale</p>
+        <h4>Compases y acordes</h4>
+        <p><kbd>Ctrl</kbd>+<kbd>Supr</kbd> borra el compás del cursor (todo lo que sigue se corre) · <kbd>Ctrl</kbd>+<kbd>Insert</kbd> inserta un compás vacío antes · clic en un acorde y <kbd>Supr</kbd> lo borra</p>
         <h4>General</h4>
         <p><kbd>Espacio</kbd> tocar / parar (desde el compás seleccionado) · <kbd>Ctrl</kbd>+<kbd>Z</kbd> / <kbd>Y</kbd> deshacer / rehacer · <kbd>Ctrl</kbd>+<kbd>S</kbd> guardar</p>
       </div>
