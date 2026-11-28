@@ -149,8 +149,10 @@
   // Written ranges for American accordion notation in the bass clef: bass notes below the
   // middle line (D3), chords above it. These are written pitches; the accordion sounds what
   // its reeds sound, which is the usual convention in method books.
-  const BASS_LOW = 41; // F2: bass notes are written in F2..E3
-  const CHORD_LOW = 52; // E3: the lowest note of a written chord starts at E3 or above
+  // Bass notes must be written on or below the middle line (D3) and chords above it, or a bass E
+  // and a chord E land on the same space and cannot be told apart.
+  const BASS_LOW = 39; // Eb2: bass notes are written in Eb2..D3 (D on the middle line)
+  const CHORD_LOW = 52; // E3: the written chord note(s) start at E3 or above
 
   /** Written MIDI of a bass button with pitch class pc. */
   function bassMidi(pc) {
