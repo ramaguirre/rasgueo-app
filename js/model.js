@@ -155,13 +155,18 @@
    * beats evenly. "%" repeats the previous bar, "-" means no new chord on that beat.
    * Latin names work too: "| Do | Sol7 | Lam |".
    */
-  function parseProgression(text, song) {
+  /** First bar a progression starts at by default: the first full bar (after a pickup). */
+  function firstFullBar(song) {
+    return song.pickup > 0 ? 1 : 0;
+  }
+
+  function parseProgression(text, song, start = firstFullBar(song)) {
     const segs = text.split("|").map((s) => s.trim());
     if (segs.length && segs[0] === "") segs.shift();
     if (segs.length && segs[segs.length - 1] === "") segs.pop();
     const out = [];
     const errors = [];
-    const offset = song.pickup > 0 ? 1 : 0;
+    const offset = start;
     segs.forEach((seg, i) => {
       const b = i + offset;
       const len = song.barLengths[b] ?? barTicks(song.time);
@@ -183,8 +188,12 @@
     return { bars: out, errors, offset };
   }
 
-  function applyProgression(song, text) {
-    const { bars, errors, offset } = parseProgression(text, song);
+  /**
+   * Write a progression starting at bar `start` (default: the first full bar). The text stands for
+   * everything from that bar on: bars before it are left alone, bars after the text lose their chords.
+   */
+  function applyProgression(song, text, start = firstFullBar(song)) {
+    const { bars, errors, offset } = parseProgression(text, song, start);
     if (errors.length) return errors;
     song.bars.forEach((b, i) => { if (i >= offset) b.chords = bars[i - offset] || []; });
     for (let i = song.bars.length; i < bars.length + offset; i++) {
@@ -194,8 +203,9 @@
     return [];
   }
 
-  function formatProgression(song) {
-    const offset = song.pickup > 0 ? 1 : 0;
+  /** The progression as text, from bar `from` (default: the first full bar) to the last chord. */
+  function formatProgression(song, from = firstFullBar(song)) {
+    const offset = from;
     let last = -1;
     song.bars.forEach((b, i) => { if (b.chords.length) last = i; });
     const parts = [];
@@ -316,5 +326,5 @@
     return order;
   }
 
-  R.model = { MIN_BARS, newSong, serialize, deserialize, melodyTicks, layout, barStarts, barAt, noteStarts, melodyBars, parseProgression, applyProgression, formatProgression, display, History, syllables, noteLyrics, lyricsText, playOrder };
+  R.model = { firstFullBar, MIN_BARS, newSong, serialize, deserialize, melodyTicks, layout, barStarts, barAt, noteStarts, melodyBars, parseProgression, applyProgression, formatProgression, display, History, syllables, noteLyrics, lyricsText, playOrder };
 })(globalThis.Rasgueo = globalThis.Rasgueo || {});

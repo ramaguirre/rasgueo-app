@@ -69,10 +69,10 @@
   </section>
 
   <section class="bar prog">
-    <label for="progression">Acordes</label>
+    <label for="progression" id="prog-label">Acordes</label>
     <input id="progression" type="text" spellcheck="false" placeholder="| C | G7 | C | F G7 |   (o | Do | Sol7 | Do | Fa Sol7 |)">
     <button id="btn-prog">Aplicar</button>
-    <span class="hint">«|» separa compases · varios acordes reparten los tiempos · «%» repite · «-» sigue el anterior</span>
+    <span class="hint">desde el cursor («Inicio» = desde el principio) · «|» separa compases · «%» repite · «-» sigue el anterior</span>
   </section>
 
   <section class="bar prog">
@@ -100,7 +100,7 @@
         <div id="sel-info" class="small">Nada seleccionado.</div>
         <div id="sel-lower" hidden>
           <div class="kinds" id="kinds"></div>
-          <div class="row"><button id="btn-reset-bar" title="R">Volver al patrón (R)</button></div>
+          <div class="row"><button id="btn-reset-bar" title="R">Volver al patrón (R)</button> <button id="btn-clear-bar" title="Mayús + Supr">Vaciar compás</button></div>
         </div>
       </div>
       <div class="panel" id="panel-bar">
@@ -136,6 +136,7 @@
         <p><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd><kbd>F</kbd><kbd>G</kbd><kbd>H</kbd><kbd>J</kbd><kbd>K</kbd> teclas blancas (Do Re Mi Fa Sol La Si Do)<br>
         <kbd>W</kbd><kbd>E</kbd> <kbd>T</kbd><kbd>Y</kbd><kbd>U</kbd> teclas negras · <kbd>O</kbd><kbd>L</kbd><kbd>P</kbd><kbd>Ñ</kbd>/<kbd>;</kbd> siguen arriba<br>
         <kbd>Z</kbd> / <kbd>X</kbd> octava abajo / arriba<br>
+        <b>Acorde:</b> mantén varias teclas apretadas a la vez (p. ej. <kbd>A</kbd>+<kbd>D</kbd>+<kbd>G</kbd> = Do): el acorde va donde está el cursor.<br>
         Con un teclado MIDI: botón 🎹 MIDI y toca; la duración se elige con los números.</p>
         <h4>Duración (antes de la nota)</h4>
         <p><kbd>1</kbd> redonda · <kbd>2</kbd> blanca · <kbd>4</kbd> negra · <kbd>8</kbd> corchea · <kbd>6</kbd> semicorchea · <kbd>.</kbd> puntillo<br>
@@ -144,11 +145,12 @@
       </div>
       <div>
         <h4>Acordes</h4>
-        <p>Escribe la progresión arriba, o <kbd>Enter</kbd> para el acorde del compás actual (clic sobre el pentagrama también). <kbd>Tab</kbd> pasa al compás siguiente.</p>
+        <p>Escribe la progresión arriba: se aplica <b>desde el compás del cursor</b> (<kbd>Inicio</kbd> = desde el principio). O <kbd>Enter</kbd> para el acorde del compás actual (clic sobre el pentagrama también), <kbd>Tab</kbd> pasa al compás siguiente. O mantén varias teclas de piano a la vez.</p>
         <h4>Acompañamiento (clic en una nota de abajo)</h4>
         <p>Acordeón: <kbd>B</kbd> bajo · <kbd>N</kbd> alterno (bajo cruzado) · <kbd>M</kbd> contrabajo · <kbd>C</kbd> acorde · <kbd>0</kbd> silencio<br>
         Guitarra: <kbd>B</kbd> bajo · <kbd>N</kbd> alterno · <kbd>C</kbd> ↓ · <kbd>V</kbd> ↑ · <kbd>M</kbd> chasquido · <kbd>0</kbd> silencio<br>
-        <kbd>↑</kbd><kbd>↓</kbd> o arrastrar: mueve el bajo · una tecla de piano elige el botón de bajo · duración: <kbd>4</kbd> <kbd>8</kbd>… · <kbd>R</kbd> volver al patrón · <kbd>Esc</kbd> volver a la melodía</p>
+        <kbd>↑</kbd><kbd>↓</kbd> o arrastrar: mueve el bajo · duración: <kbd>4</kbd> <kbd>8</kbd>… · <kbd>R</kbd> volver al patrón · <kbd>Esc</kbd> volver a la melodía</p>
+        <p><b>Bajo nota a nota:</b> una tecla de piano escribe ese bajo y pasa al paso siguiente; varias teclas juntas escriben un botón de acorde. <kbd>Mayús</kbd>+<kbd>Supr</kbd> vacía el compás para escribirlo desde cero (elige la duración antes de cada nota).</p>
         <h4>General</h4>
         <p><kbd>Espacio</kbd> tocar / parar (desde el compás seleccionado) · <kbd>Ctrl</kbd>+<kbd>Z</kbd> / <kbd>Y</kbd> deshacer / rehacer · <kbd>Ctrl</kbd>+<kbd>S</kbd> guardar</p>
       </div>

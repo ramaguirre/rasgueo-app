@@ -136,6 +136,36 @@
     return { root, quality: q, bass };
   }
 
+  /**
+   * Name the chord made by some pressed keys (MIDI numbers, any octave, any order).
+   * Tries every pressed note as the root and keeps the quality whose notes match best:
+   * exact matches first, then the fewest missing / extra notes; ties go to the lowest key,
+   * which is where a player usually puts the root. Two keys are read as root + third (major or
+   * minor) or a bare fifth (major). Returns {root, quality, bass: null} or null.
+   */
+  function identifyChord(midis) {
+    const ms = [...new Set(midis)].sort((a, b) => a - b);
+    const pcs = [...new Set(ms.map((m) => ((m % 12) + 12) % 12))];
+    if (pcs.length < 2) return null;
+    const lowest = ((ms[0] % 12) + 12) % 12;
+    let best = null;
+    for (const root of pcs) {
+      const have = new Set(pcs.map((p) => (p - root + 12) % 12));
+      for (const [q, def] of Object.entries(QUALITIES)) {
+        const want = new Set(def.iv.map((i) => i % 12));
+        let missing = 0;
+        let extra = 0;
+        want.forEach((i) => { if (!have.has(i)) missing++; });
+        have.forEach((i) => { if (!want.has(i)) extra++; });
+        // a missing fifth is normal in real voicings; anything else counts fully
+        const cost = (missing - (want.has(7) && !have.has(7) ? 0.6 : 0)) * 2 + extra * 3 +
+          (root === lowest ? 0 : 0.5) + (["", "m", "7"].includes(q) ? 0 : 0.1);
+        if (!best || cost < best.cost) best = { cost, root, quality: q };
+      }
+    }
+    return best ? { root: best.root, quality: best.quality, bass: null } : null;
+  }
+
   /** Format a parsed chord back to a symbol, in letter (C D E) or latin (Do Re Mi) names. */
   function chordName(ch, fifths = 0, latin = false) {
     if (!ch) return "";
@@ -336,5 +366,5 @@
     return DUR_TABLE.some(([t]) => t === ticks);
   }
 
-  R.theory = { writtenChord, TPQ, KEY_NAMES, keyAlterations, spell, parsePitch, pitchName, pcName, QUALITIES, parseChord, chordName, BASS_LOW, CHORD_LOW, bassMidi, bassPc, stradChord, GUITAR_TUNING, guitarShape, shapeNotes, melodyTab, durTicks, splitTicks, isSimpleDur };
+  R.theory = { identifyChord, writtenChord, TPQ, KEY_NAMES, keyAlterations, spell, parsePitch, pitchName, pcName, QUALITIES, parseChord, chordName, BASS_LOW, CHORD_LOW, bassMidi, bassPc, stradChord, GUITAR_TUNING, guitarShape, shapeNotes, melodyTab, durTicks, splitTicks, isSimpleDur };
 })(globalThis.Rasgueo = globalThis.Rasgueo || {});

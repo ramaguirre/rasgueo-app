@@ -3,8 +3,8 @@
 (function (R) {
   "use strict";
 
-  const { TPQ, KEY_NAMES, durTicks, parseChord, chordName, pcName, bassMidi, spell } = R.theory;
-  const { newSong, layout, serialize, deserialize, History, applyProgression, formatProgression, barStarts, noteStarts, barAt, display, syllables } = R.model;
+  const { TPQ, KEY_NAMES, durTicks, parseChord, chordName, pcName, bassMidi, spell, identifyChord } = R.theory;
+  const { newSong, layout, serialize, deserialize, History, applyProgression, formatProgression, barStarts, noteStarts, barAt, display, syllables, firstFullBar } = R.model;
   const { PRESETS, parsePattern, findPattern, patternAt, barSteps, resolveSteps, barTicks, beatTicks } = R.patterns;
   const { renderSong } = R.render;
   const { Player } = R.audio;
@@ -111,12 +111,12 @@
 
   // ---- melody
 
-  function insertNote(midi) {
+  function insertNote(midi, preview = true) {
     const note = { midi, dur: curTicks() };
     commit(() => { song.melody.splice(sel.index + 1, 0, note); });
     sel = { kind: "melody", index: sel.index + 1 };
     selByNav = false;
-    if (midi !== null) player.preview(midi, "melody");
+    if (midi !== null && preview) player.preview(midi, "melody");
     render();
     say(midi === null ? "Silencio" : `${noteLabel(midi)} · ${DURS.find((d) => d.code === dur.code).name}${dur.dots ? " con puntillo" : ""}`);
   }
@@ -191,19 +191,6 @@
     const midi = diatonic ? diatonicShift(r.midi, delta) : r.midi + delta;
     editLower(bar, (steps) => { steps[step].midi = Math.max(28, Math.min(64, midi)); });
     player.preview(midi, "bass");
-  }
-
-  function setLowerPitchClass(pc) {
-    const { bar, step } = sel;
-    if (mode() === "guitar") { say("En guitarra el bajo sale del acorde.", true); return; }
-    editLower(bar, (steps) => {
-      const s = steps[step];
-      if (!s) return;
-      if (!["B", "A", "T"].includes(s.kind)) s.kind = "B";
-      s.midi = bassMidi(pc);
-    });
-    player.preview(bassMidi(pc), "bass");
-    say(`Bajo ${pcName(pc, song.key, song.latin)}`);
   }
 
   function setLowerDur(ticks) {
@@ -325,7 +312,19 @@
     updateStatus();
   }
 
+  /** The chord field shows (and replaces) the progression from the cursor's bar on. */
+  function progressionStart() {
+    return sel.kind === "melody" && sel.index < 0 ? firstFullBar(song) : currentBar();
+  }
+
+  function syncProgression() {
+    const b = progressionStart();
+    $("prog-label").textContent = b <= firstFullBar(song) ? "Acordes" : `Acordes desde el compás ${barLabel(b)}`;
+    if (document.activeElement !== $("progression")) $("progression").value = formatProgression(song, b);
+  }
+
   function updateStatus() {
+    syncProgression();
     const p = patternAt(song, currentBar(), mode());
     const d = DURS.find((x) => x.code === dur.code);
     $("status-right").textContent = `${song.mode === "guitar" ? "Guitarra" : "Acordeón"} · ${p.name} · compás ${barLabel(currentBar())} · octava ${octave} · ${d.name}${dur.dots ? " con puntillo" : ""}`;
@@ -445,7 +444,7 @@
     $("diagrams").checked = song.diagrams !== false;
     document.querySelectorAll("#mode button").forEach((b) => b.classList.toggle("on", b.dataset.mode === mode()));
     patternOptions($("pattern"), song[patKey()]);
-    if (document.activeElement !== $("progression")) $("progression").value = formatProgression(song);
+    syncProgression();
     if (document.activeElement !== $("lyrics")) $("lyrics").value = song.lyrics || "";
     buildPiano();
   }
@@ -495,11 +494,103 @@
     setTimeout(() => k.classList.remove("down"), 140);
   }
 
+  // Keys held down together make a chord. Notes are collected while any piano key is held; when
+  // the last one is released, one key enters a note and several keys a chord. Each key sounds at once.
+  const held = new Set();
+  let group = [];
+
+  function keyDown(id, midi) {
+    held.add(id);
+    group.push(midi);
+    player.preview(midi, sel.kind === "lower" ? "bass" : "melody");
+  }
+
+  function keyUp(id) {
+    if (!held.delete(id) || held.size) return;
+    const ms = group;
+    group = [];
+    if (ms.length === 1) enterNote(ms[0]);
+    else if (ms.length > 1) enterChord(ms);
+  }
+
+  /** One key: a melody note, or (with a bass step selected) a bass note, then on to the next step. */
+  function enterNote(midi) {
+    if (sel.kind === "lower") writeLower([midi]);
+    else insertNote(midi, false);
+  }
+
+  /** Several keys: a chord symbol at the melody cursor, or a chord button on the selected bass step. */
+  function enterChord(ms) {
+    const ch = identifyChord(ms);
+    if (!ch) { say("No reconozco ese acorde.", true); return; }
+    if (sel.kind === "lower") writeLower(ms, ch);
+    else chordAtCursor(ch);
+  }
+
   function pianoPress(semi) {
+    // a click on the on-screen piano: one note at a time
     flashKey(semi);
     const midi = (octave + 1) * 12 + semi;
-    if (sel.kind === "lower") setLowerPitchClass(midi % 12);
-    else insertNote(midi);
+    player.preview(midi, sel.kind === "lower" ? "bass" : "melody");
+    enterNote(midi);
+  }
+
+  /** Put a chord symbol on the beat where the next melody note will go. */
+  function chordAtCursor(ch) {
+    const starts = noteStarts(song);
+    const t = sel.index < 0 ? 0 : starts[sel.index] + song.melody[sel.index].dur;
+    const b = barAt(song, t);
+    const bt = beatTicks(song.time);
+    let tin = Math.floor((t - barStarts(song)[b]) / bt) * bt;
+    if (tin >= song.barLengths[b]) tin = 0;
+    const sym = chordName(ch, song.key, false);
+    commit(() => {
+      const chords = song.bars[b].chords.filter((c) => c.t !== tin);
+      chords.push({ t: tin, sym });
+      chords.sort((x, y) => x.t - y.t);
+      song.bars[b].chords = chords;
+    });
+    say(`Acorde ${display(sym, song)} en el compás ${barLabel(b)}, tiempo ${tin / bt + 1}.`);
+  }
+
+  /**
+   * Write on the selected bass step and move to the next one, so a bass line can be typed note by
+   * note. One key: a bass note (the button of that note). A chord: a chord button (accordion) or a
+   * strum of that chord (guitar). On a rest, the step first takes the current note length; on
+   * other steps the rhythm is kept and only the note changes.
+   */
+  function writeLower(ms, ch = null) {
+    const { bar, step } = sel;
+    const g = mode() === "guitar";
+    if (g && !ch) { say("En guitarra el bajo sale del acorde: toca varias teclas juntas para cambiar el acorde.", true); return; }
+    editLower(bar, (steps) => {
+      const s = steps[step];
+      if (!s) return;
+      if (s.kind === "S" && curTicks() < s.dur) {
+        steps.splice(step + 1, 0, { kind: "S", dur: s.dur - curTicks() });
+        s.dur = curTicks();
+      }
+      delete s.ch;
+      delete s.midi;
+      if (ch) {
+        s.ch = { root: ch.root, quality: ch.quality, bass: null };
+        if (g) { if (!["v", "^", "X"].includes(s.kind)) s.kind = "v"; } else s.kind = "C";
+      } else {
+        if (!["B", "A", "T"].includes(s.kind)) s.kind = "B";
+        s.midi = bassMidi(ms[0] % 12);
+      }
+    });
+    say(ch ? `Acorde ${chordName(ch, song.key, song.latin)}` : `Bajo ${pcName(ms[0] % 12, song.key, song.latin)}`);
+    moveLower(1, false);
+  }
+
+  /** Empty the bar of the selected step: one rest, ready to type a bass line from scratch. */
+  function clearLowerBar() {
+    const b = sel.bar;
+    commit(() => { song.bars[b][lowerKey()] = [{ kind: "S", dur: song.barLengths[b] }]; }, { quiet: true });
+    sel = { kind: "lower", bar: b, step: 0 };
+    render();
+    say(`Compás ${barLabel(b)} vacío: elige la duración (4, 8…) y toca las notas del bajo.`);
   }
 
   // ---------------------------------------------------------------- MIDI keyboard
@@ -527,10 +618,12 @@
 
   function onMidi(e) {
     const [status, note, velocity] = e.data;
-    if ((status & 0xf0) !== 0x90 || velocity === 0) return; // only note-on (velocity 0 means note-off)
+    const type = status & 0xf0;
+    const off = type === 0x80 || (type === 0x90 && velocity === 0); // note-on with velocity 0 means note-off
+    if (off) { keyUp(`midi${note}`); return; }
+    if (type !== 0x90) return;
     if (typing({ target: document.activeElement }) || $("help").open || chordTarget) return;
-    if (sel.kind === "lower") setLowerPitchClass(note % 12);
-    else insertNote(note);
+    keyDown(`midi${note}`, note);
   }
 
   // ---------------------------------------------------------------- keyboard
@@ -556,7 +649,11 @@
     if (ctrl || e.altKey) return;
 
     const lower = sel.kind === "lower";
-    if (e.code in PIANO && !e.repeat) { e.preventDefault(); pianoPress(PIANO[e.code]); return; }
+    if (e.code in PIANO) {
+      e.preventDefault();
+      if (!e.repeat) { flashKey(PIANO[e.code]); keyDown(e.code, (octave + 1) * 12 + PIANO[e.code]); }
+      return;
+    }
     const k = e.key;
     // durations
     const d = DURS.find((x) => x.key === k);
@@ -591,6 +688,7 @@
       if (e.code === "KeyR") { resetBar(sel.bar); return; }
       if (k === "ArrowUp" || k === "ArrowDown") { e.preventDefault(); shiftLower(k === "ArrowUp" ? (e.shiftKey ? 12 : 1) : (e.shiftKey ? -12 : -1)); return; }
       if (k === "ArrowLeft" || k === "ArrowRight") { e.preventDefault(); moveLower(k === "ArrowRight" ? 1 : -1); return; }
+      if ((k === "Delete" || k === "Backspace") && e.shiftKey) { e.preventDefault(); clearLowerBar(); return; }
       if (k === "Delete" || k === "Backspace") { e.preventDefault(); setKind("S"); return; }
       return;
     }
@@ -605,14 +703,17 @@
     if (e.code === "KeyR" && !lower) { resetBar(currentBar()); return; }
   });
 
-  function moveLower(dir) {
+  document.addEventListener("keyup", (e) => { if (e.code in PIANO) keyUp(e.code); });
+  window.addEventListener("blur", () => { held.clear(); group = []; }); // a key released elsewhere
+
+  function moveLower(dir, sound = true) {
     let { bar, step } = sel;
     step += dir;
     if (step < 0) { if (bar === 0) return; bar--; step = resolveSteps(song, bar, stepsOf(bar), mode()).length - 1; }
     else if (step >= resolveSteps(song, bar, stepsOf(bar), mode()).length) { if (bar >= song.bars.length - 1) return; bar++; step = 0; }
     sel = { kind: "lower", bar, step };
     render();
-    previewStep(resolveSteps(song, bar, stepsOf(bar), mode())[step]);
+    if (sound) previewStep(resolveSteps(song, bar, stepsOf(bar), mode())[step]);
   }
 
   function lastMelodyIndexBefore(b) {
@@ -760,7 +861,8 @@
     $("oct-down").onclick = () => { octave = Math.max(1, octave - 1); buildPiano(); updateStatus(); };
     $("oct-up").onclick = () => { octave = Math.min(7, octave + 1); buildPiano(); updateStatus(); };
     document.querySelectorAll("#bar-marks button").forEach((btn) => (btn.onclick = () => toggleMark(btn.dataset.mark)));
-    $("btn-reset-bar").onclick = () => sel.kind === "lower" && resetBar(sel.bar);
+    $("btn-clear-bar").onclick = () => sel.kind === "lower" && clearLowerBar();
+  $("btn-reset-bar").onclick = () => sel.kind === "lower" && resetBar(sel.bar);
 
     $("title").oninput = () => { song.title = $("title").value; save(); render(); };
     $("composer").oninput = () => { song.composer = $("composer").value; save(); render(); };
@@ -854,9 +956,10 @@
   function applyProgressionText() {
     const txt = $("progression").value;
     let errors = [];
-    commit(() => { errors = applyProgression(song, txt); });
+    const b = progressionStart();
+    commit(() => { errors = applyProgression(song, txt, b); });
     if (errors.length) say(`No entiendo: ${errors.join(", ")}`, true);
-    else say("Acordes aplicados: el acompañamiento se rellenó solo.");
+    else say(`Acordes aplicados desde el compás ${barLabel(b)}: el acompañamiento se rellenó solo.`);
   }
 
   function choosePattern(id, bar) {
@@ -978,7 +1081,7 @@
       else s = deserialize(text);
       history.push(song);
       song = s;
-      sel = { kind: "melody", index: song.melody.length - 1 };
+      sel = { kind: "melody", index: -1 }; // at the start: the chord field shows the whole progression
       save(); render(); syncControls();
       say(`Abierto: ${f.name} (${song.melody.length} notas, ${song.bars.filter((b) => b.chords.length).length} compases con acordes).`);
     } catch (err) {

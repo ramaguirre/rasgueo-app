@@ -218,10 +218,14 @@
   function resolveSteps(song, b, steps, mode) {
     let t = 0;
     return steps.map((s) => {
-      const ch = chordAt(song, b, t);
+      // a step may carry its own chord button (s.ch, typed on the keyboard); else the chord symbol in force
+      const ch = s.ch || chordAt(song, b, t);
       const r = { ...s, t };
       t += s.dur;
-      if (!ch || s.kind === "S") return { ...r, kind: "S" };
+      if (s.kind === "S") return r;
+      // a bass note typed by hand sounds even where there is no chord symbol
+      if (mode !== "guitar" && ["B", "A", "T"].includes(s.kind) && s.midi !== undefined) return { ...r, midi: s.midi };
+      if (!ch) return { ...r, kind: "S" };
       if (mode === "guitar") {
         const shape = guitarShape(ch);
         const notes = shapeNotes(shape);
