@@ -439,6 +439,8 @@
     $("latin").value = song.latin ? "1" : "0";
     $("tab").value = song.tab;
     $("tab-label").hidden = song.mode !== "guitar";
+  $("bass-label").hidden = song.mode === "guitar";
+  $("bass-notation").value = song.bassNotation === "spelled" ? "spelled" : "aaa";
     $("diag-label").hidden = song.mode !== "guitar";
     $("diagrams").checked = song.diagrams !== false;
     document.querySelectorAll("#mode button").forEach((b) => b.classList.toggle("on", b.dataset.mode === mode()));
@@ -789,6 +791,7 @@
     });
     $("latin").onchange = () => commit(() => { song.latin = $("latin").value === "1"; });
     $("tab").onchange = () => commit(() => { song.tab = $("tab").value; });
+  $("bass-notation").onchange = () => commit(() => { song.bassNotation = $("bass-notation").value; });
     $("diagrams").onchange = () => commit(() => { song.diagrams = $("diagrams").checked; });
     document.querySelectorAll("#mode button").forEach((b) => (b.onclick = () => {
       commit(() => { song.mode = b.dataset.mode; });

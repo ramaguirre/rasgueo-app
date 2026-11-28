@@ -27,6 +27,7 @@
       guitarPattern: "vals",
       latin: false,
       diagrams: true, // chord diagrams above the guitar part
+      bassNotation: "aaa", // accordion chords: "aaa" (one note + letter) or "spelled" (all the notes)
       tab: "accomp", // guitar tablature: "accomp" (the strumming), "melody", or "none"
       melody: [],
       lyrics: "",

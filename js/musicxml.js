@@ -12,7 +12,7 @@
 (function (R) {
   "use strict";
 
-  const { TPQ, spell, parseChord, QUALITIES, splitTicks, melodyTab, guitarShape } = R.theory;
+  const { TPQ, spell, parseChord, QUALITIES, splitTicks, melodyTab, guitarShape, writtenChord } = R.theory;
   const { layout, melodyBars, newSong, noteLyrics, lyricsText } = R.model;
   const { barSteps, resolveSteps, barTicks } = R.patterns;
   const { esc, parseXml, q } = R.xml;
@@ -82,7 +82,7 @@
     const mel = melodyBars(song);
     const guitar = song.mode === "guitar";
     const extra = {
-      mode: song.mode, pattern: song.pattern, guitarPattern: song.guitarPattern, latin: song.latin, tab: song.tab, diagrams: song.diagrams,
+      mode: song.mode, pattern: song.pattern, guitarPattern: song.guitarPattern, latin: song.latin, tab: song.tab, diagrams: song.diagrams, bassNotation: song.bassNotation,
       customPatterns: song.customPatterns,
       bars: song.bars.map((b) => ({ bass: b.bass, guitar: b.guitar, pattern: b.pattern, guitarPattern: b.guitarPattern })),
     };
@@ -185,7 +185,7 @@
         if (k === 0 && s.kind === "T") x += words("—", "below", 2);
         if (s.kind === "S") x += noteXml({ midi: null, ticks: d.ticks, vf: d.vf, dots: d.dots, voice: 5, staff: 2, fifths });
         else if (s.kind === "C") {
-          s.chord.notes.forEach((m, i) => (x += noteXml({ midi: m, ticks: d.ticks, vf: d.vf, dots: d.dots, voice: 5, staff: 2, chord: i > 0, tieStart, tieStop, fifths })));
+          writtenChord(s.chord, song.bassNotation).forEach((m, i) => (x += noteXml({ midi: m, ticks: d.ticks, vf: d.vf, dots: d.dots, voice: 5, staff: 2, chord: i > 0, tieStart, tieStop, fifths })));
         } else x += noteXml({ midi: s.midi, ticks: d.ticks, vf: d.vf, dots: d.dots, voice: 5, staff: 2, tieStart, tieStop, fifths });
       });
     }
@@ -336,7 +336,7 @@
     while (sungLyr.length && !sungLyr[sungLyr.length - 1]) sungLyr.pop();
     song.lyrics = sungLyr.length ? lyricsText(sungLyr) : "";
     if (extra) {
-      for (const k of ["mode", "pattern", "guitarPattern", "latin", "tab", "diagrams", "customPatterns"]) if (extra[k] !== undefined) song[k] = extra[k];
+      for (const k of ["mode", "pattern", "guitarPattern", "latin", "tab", "diagrams", "bassNotation", "customPatterns"]) if (extra[k] !== undefined) song[k] = extra[k];
       (extra.bars || []).forEach((eb, i) => { if (song.bars[i]) Object.assign(song.bars[i], eb); });
     }
     // merge consecutive rests produced by splitting

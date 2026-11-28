@@ -11,7 +11,7 @@
 (function (R) {
   "use strict";
 
-  const { TPQ, spell, parseChord, splitTicks, durTicks, KEY_NAMES, melodyTab, guitarShape } = R.theory;
+  const { TPQ, spell, parseChord, splitTicks, durTicks, KEY_NAMES, melodyTab, guitarShape, writtenChord } = R.theory;
   const { layout, melodyBars, newSong, barStarts, syllables, lyricsText } = R.model;
   const { barSteps, resolveSteps, barTicks } = R.patterns;
 
@@ -50,7 +50,7 @@
     const fifths = song.key;
     const mel = melodyBars(song);
     const extra = {
-      mode: song.mode, pattern: song.pattern, guitarPattern: song.guitarPattern, latin: song.latin, tab: song.tab, diagrams: song.diagrams,
+      mode: song.mode, pattern: song.pattern, guitarPattern: song.guitarPattern, latin: song.latin, tab: song.tab, diagrams: song.diagrams, bassNotation: song.bassNotation,
       customPatterns: song.customPatterns,
       bars: song.bars.map((b) => ({ bass: b.bass, guitar: b.guitar, pattern: b.pattern, guitarPattern: b.guitarPattern })),
     };
@@ -165,7 +165,7 @@
         const dur = LILY_DUR[d.vf] + ".".repeat(d.dots);
         const tie = s.kind !== "S" && k < parts.length - 1 ? "~" : "";
         if (s.kind === "S") toks.push("r" + dur);
-        else if (s.kind === "C") toks.push(`<${s.chord.notes.map((m) => lilyPitch(m, fifths)).join(" ")}>${dur}${tie}${k === 0 ? `^"${s.chord.type}"` : ""}`);
+        else if (s.kind === "C") toks.push(`<${writtenChord(s.chord, song.bassNotation).map((m) => lilyPitch(m, fifths)).join(" ")}>${dur}${tie}${k === 0 ? `^"${s.chord.type}"` : ""}`);
         else toks.push(lilyPitch(s.midi, fifths) + dur + tie + (s.kind === "T" && k === 0 ? '_"—"' : ""));
       });
     }
@@ -466,7 +466,7 @@
     if (lyricBlocks.length) song.lyrics = parseLyrics(lyricBlocks[0].body);
     applyMarkers(song, melody?.markers || []);
     if (extra) {
-      for (const k of ["mode", "pattern", "guitarPattern", "latin", "tab", "diagrams", "customPatterns"]) if (extra[k] !== undefined) song[k] = extra[k];
+      for (const k of ["mode", "pattern", "guitarPattern", "latin", "tab", "diagrams", "bassNotation", "customPatterns"]) if (extra[k] !== undefined) song[k] = extra[k];
       (extra.bars || []).forEach((eb, i) => { if (song.bars[i]) Object.assign(song.bars[i], eb); });
     }
     return layout(song);

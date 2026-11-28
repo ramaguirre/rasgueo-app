@@ -166,6 +166,15 @@
   }
 
   /** Written notes of a Stradella chord button (root position triad, or the 3-note 7 and d buttons). */
+  /**
+   * The notes written on the staff for a chord button. AAA notation (the American Accordionists'
+   * Association standard, the default) writes one note, the root, above the middle line, with
+   * the row letter (M, m, 7, d) over it; "spelled" writes every note of the button.
+   */
+  function writtenChord(chord, notation = "aaa") {
+    return notation === "spelled" ? chord.notes : [chord.notes[0]];
+  }
+
   function stradChord(ch) {
     const type = QUALITIES[ch.quality].strad;
     const iv = { M: [0, 4, 7], m: [0, 3, 7], 7: [0, 4, 10], d: [0, 3, 9] }[type];
@@ -325,5 +334,5 @@
     return DUR_TABLE.some(([t]) => t === ticks);
   }
 
-  R.theory = { TPQ, KEY_NAMES, keyAlterations, spell, parsePitch, pitchName, pcName, QUALITIES, parseChord, chordName, BASS_LOW, CHORD_LOW, bassMidi, bassPc, stradChord, GUITAR_TUNING, guitarShape, shapeNotes, melodyTab, durTicks, splitTicks, isSimpleDur };
+  R.theory = { writtenChord, TPQ, KEY_NAMES, keyAlterations, spell, parsePitch, pitchName, pcName, QUALITIES, parseChord, chordName, BASS_LOW, CHORD_LOW, bassMidi, bassPc, stradChord, GUITAR_TUNING, guitarShape, shapeNotes, melodyTab, durTicks, splitTicks, isSimpleDur };
 })(globalThis.Rasgueo = globalThis.Rasgueo || {});

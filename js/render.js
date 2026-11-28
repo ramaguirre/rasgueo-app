@@ -4,7 +4,7 @@
 (function (R) {
   "use strict";
 
-  const { spell, KEY_NAMES, melodyTab, parseChord, guitarShape } = R.theory;
+  const { spell, KEY_NAMES, melodyTab, parseChord, guitarShape, writtenChord } = R.theory;
   const { melodyBars, display, noteLyrics } = R.model;
   const { barSteps, resolveSteps } = R.patterns;
 
@@ -170,7 +170,7 @@
             let n;
             if (s.kind === "S") n = new VF.StaveNote({ keys: ["d/3"], duration: d.vf + "r", dots: d.dots, clef: "bass" });
             else if (s.kind === "C") {
-              const sp = s.chord.notes.map((m) => spell(m, fifths));
+              const sp = writtenChord(s.chord, song.bassNotation).map((m) => spell(m, fifths));
               n = new VF.StaveNote({ keys: sp.map(VFKEY), duration: d.vf, dots: d.dots, clef: "bass", stem_direction: -1 });
               sp.forEach((x, i) => { const a = accB(x); if (a) n.addModifier(new VF.Accidental(a), i); });
               n.addModifier(new VF.Annotation(s.chord.type).setFont("Arial", 10, "bold").setVerticalJustification(VF.Annotation.VerticalJustify.TOP), 0);
