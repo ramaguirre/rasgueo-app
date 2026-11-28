@@ -203,6 +203,77 @@
    * Association standard, the default) writes one note, the root, above the middle line, with
    * the row letter (M, m, 7, d) over it; "spelled" writes every note of the button.
    */
+  // ---------------------------------------------------------------- right-hand chords (voicings)
+
+  /** Pitch classes of a chord for the right hand: up to 4 notes (a 9th chord drops its fifth). */
+  function chordTones(ch) {
+    let iv = QUALITIES[ch.quality].iv.map((i) => i % 12);
+    iv = [...new Set(iv)];
+    if (iv.length > 4) iv = iv.filter((i) => i !== 7);
+    return iv.map((i) => (ch.root + i) % 12);
+  }
+
+  /**
+   * Every close-position voicing of a chord with its lowest note in [lo, hi]: each inversion
+   * (which chord tone is at the bottom), stacked upwards within an octave.
+   * Returns [{notes: [midi ascending], inv}] (inv 0 = root position, 1 = first inversion, ...).
+   */
+  function voicings(ch, lo = 52, hi = 76) {
+    const pcs = chordTones(ch).slice().sort((x, y) => ((x - ch.root + 12) % 12) - ((y - ch.root + 12) % 12));
+    const out = [];
+    pcs.forEach((_, inv) => {
+      const order = pcs.slice(inv).concat(pcs.slice(0, inv));
+      for (let base = lo; base <= hi; base++) {
+        if (((base % 12) + 12) % 12 !== order[0]) continue;
+        const notes = [base];
+        for (let k = 1; k < order.length; k++) {
+          let m = notes[k - 1] + 1;
+          while (((m % 12) + 12) % 12 !== order[k]) m++;
+          notes.push(m);
+        }
+        out.push({ notes, inv });
+      }
+    });
+    return out.sort((x, y) => x.notes[0] - y.notes[0]);
+  }
+
+  const mean = (ns) => ns.reduce((a, n) => a + n, 0) / ns.length;
+
+  /** How far the fingers travel from one chord to the next (each note to its nearest new note, both ways). */
+  function handMovement(a, b) {
+    const near = (x, set) => Math.min(...set.map((y) => Math.abs(x - y)));
+    return a.reduce((s, x) => s + near(x, b), 0) + b.reduce((s, y) => s + near(y, a), 0);
+  }
+
+  /**
+   * Right-hand voicing of a chord. With no previous chord: the requested inversion, nearest the
+   * register's centre. After one: the voicing that moves the hand least (common notes stay, the
+   * others step to the nearest chord tone), with a gentle pull back to the centre so a long song
+   * does not drift up or down the keyboard.
+   */
+  function rhVoicing(ch, prev, { inversion = 0, center = 64, ceiling = null } = {}) {
+    let cands = voicings(ch, center - 12, center + 8);
+    // stay under the melody: every chord note below the lowest melody note sounding with it
+    // (only while it can stay in a comfortable range: with a very low tune the chord keeps its
+    // usual place instead of sinking into ledger lines)
+    if (ceiling) {
+      const under = voicings(ch, center - 9, center + 8).filter((c) => c.notes[c.notes.length - 1] < ceiling);
+      if (under.length) cands = under;
+    }
+    if (!cands.length) return null;
+    if (!prev) {
+      const n = chordTones(ch).length;
+      const want = cands.filter((c) => c.inv === inversion % n);
+      return (want.length ? want : cands).reduce((best, c) => (Math.abs(mean(c.notes) - center) < Math.abs(mean(best.notes) - center) ? c : best)).notes;
+    }
+    let best = null;
+    for (const c of cands) {
+      const cost = handMovement(prev, c.notes) + 0.35 * Math.abs(mean(c.notes) - center);
+      if (!best || cost < best.cost) best = { cost, notes: c.notes };
+    }
+    return best.notes;
+  }
+
   /** Tab positions of a melody: its notes' hand-chosen strings (note.str) are kept. */
   function songMelodyTab(song) {
     return melodyTab(song.melody.map((n) => n.midi), song.melody.map((n) => n.str));
@@ -433,5 +504,5 @@
     return groups;
   }
 
-  R.theory = { isTriplet, tripletNominal, markTuplets, songMelodyTab, identifyChord, writtenChord, TPQ, KEY_NAMES, keyAlterations, spell, parsePitch, pitchName, pcName, QUALITIES, parseChord, chordName, BASS_LOW, CHORD_LOW, bassMidi, bassPc, stradChord, GUITAR_TUNING, guitarShape, shapeNotes, melodyTab, durTicks, splitTicks, isSimpleDur };
+  R.theory = { chordTones, voicings, handMovement, rhVoicing, isTriplet, tripletNominal, markTuplets, songMelodyTab, identifyChord, writtenChord, TPQ, KEY_NAMES, keyAlterations, spell, parsePitch, pitchName, pcName, QUALITIES, parseChord, chordName, BASS_LOW, CHORD_LOW, bassMidi, bassPc, stradChord, GUITAR_TUNING, guitarShape, shapeNotes, melodyTab, durTicks, splitTicks, isSimpleDur };
 })(globalThis.Rasgueo = globalThis.Rasgueo || {});

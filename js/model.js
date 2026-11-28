@@ -31,6 +31,10 @@
       tab: "accomp", // guitar tablature: "accomp" (the strumming), "melody", or "none"
       melody: [],
       lyrics: "",
+    rh: "off", // right-hand chords following the left-hand chord buttons: "off" | "on"
+    rhInversion: 0, // inversion of the first right-hand chord (0 root position, 1 first, 2 second, 3 third)
+    rhRegister: "mid", // "low" | "mid" | "high"
+
       bars: [],
       customPatterns: [],
     });
@@ -147,6 +151,86 @@
       markTuplets(pieces); // "3" brackets over triplet notes
     });
     return bars;
+  }
+
+  // ---------------------------------------------------------------- right-hand chords
+
+  const RH_CENTER = { low: 58, mid: 64, high: 70 };
+
+  /** The chord symbol in force at tick t of bar b, as {bar, index} (or null). */
+  function chordSymbolAt(song, b, t) {
+    for (let i = b; i >= 0; i--) {
+      const cs = song.bars[i]?.chords || [];
+      for (let k = cs.length - 1; k >= 0; k--) if (i < b || cs[k].t <= t) return { bar: i, index: k };
+    }
+    return null;
+  }
+
+  /**
+   * The right hand's chords, bar by bar (accordion, when song.rh is "on"): a chord wherever the
+   * left hand plays a chord button, a rest elsewhere, so both hands share one rhythm. Voicings:
+   * the first chord in the chosen inversion and register; each new chord then moves the hand
+   * least. A chord symbol may carry its own voicing (.rh, set with up/down): it starts a new
+   * series that the following chords lead on from.
+   * Returns per bar [{t, dur, notes: [midi] | null, sym: {bar, index} | null}].
+   */
+  function rhChords(song) {
+    const { resolveSteps, barSteps, chordAt } = R.patterns;
+    const { rhVoicing } = R.theory;
+    const opts = { inversion: song.rhInversion || 0, center: RH_CENTER[song.rhRegister] || RH_CENTER.mid };
+    const out = [];
+    let prev = null;
+    let prevKey = null;
+    // the lowest melody note sounding between two moments: the right hand stays under it
+    const starts = noteStarts(song);
+    const bs = barStarts(song);
+    const lowestMelody = (from, to) => {
+      let low = null;
+      song.melody.forEach((n, i) => {
+        if (n.midi === null) return;
+        if (starts[i] < to && starts[i] + n.dur > from) low = low === null ? n.midi : Math.min(low, n.midi);
+      });
+      return low;
+    };
+    song.barLengths.forEach((_, b) => {
+      const steps = resolveSteps(song, b, barSteps(song, b, "accordion"), "accordion");
+      out.push(steps.map((s) => {
+        if (s.kind !== "C") return { t: s.t, dur: s.dur, notes: null, sym: null };
+        const ch = s.ch || chordAt(song, b, s.t);
+        if (!ch) return { t: s.t, dur: s.dur, notes: null, sym: null };
+        const sym = s.ch ? null : chordSymbolAt(song, b, s.t);
+        const key = s.ch ? `step:${b}:${s.t}:${ch.root}:${ch.quality}` : `${sym?.bar}:${sym?.index}`;
+        let notes;
+        const ceiling = lowestMelody(bs[b] + s.t, bs[b] + s.t + s.dur);
+        const anchor = sym ? song.bars[sym.bar].chords[sym.index].rh : null;
+        const tones = new Set(R.theory.chordTones(ch));
+        const valid = anchor && anchor.length && anchor.every((m) => tones.has(((m % 12) + 12) % 12));
+        const fits = (ns) => !ceiling || Math.max(...ns) < ceiling;
+        if (key === prevKey && prev && (fits(prev) || valid)) notes = prev; // the same chord goes on: same voicing
+        else if (valid && key !== prevKey) notes = anchor.slice(); // a voicing chosen by hand
+        else notes = rhVoicing(ch, prev, { ...opts, ceiling });
+        prev = notes;
+        prevKey = key;
+        return { t: s.t, dur: s.dur, notes, sym };
+      }));
+    });
+    return out;
+  }
+
+  /** Right-hand voicings chosen by hand, per bar, for the files' side channel. */
+  function rhAnchorsOut(bar) {
+    return bar.chords.some((c) => c.rh) ? bar.chords.map((c) => ({ t: c.t, rh: c.rh || null })) : undefined;
+  }
+
+  /** Put back voicings chosen by hand (bar.rhAnchors from a file) onto the chords at the same beat. */
+  function rhAnchorsIn(song) {
+    song.bars.forEach((bar) => {
+      (bar.rhAnchors || []).forEach((a) => {
+        const c = bar.chords.find((x) => x.t === a.t);
+        if (c && a.rh) c.rh = a.rh;
+      });
+      delete bar.rhAnchors;
+    });
   }
 
   // ---------------------------------------------------------------- bars
@@ -380,5 +464,5 @@
     return order;
   }
 
-  R.model = { deleteBar, insertBar, firstFullBar, MIN_BARS, newSong, serialize, deserialize, melodyTicks, layout, barStarts, barAt, noteStarts, melodyBars, parseProgression, applyProgression, formatProgression, display, History, syllables, noteLyrics, lyricsText, playOrder };
+  R.model = { rhAnchorsOut, rhAnchorsIn, rhChords, chordSymbolAt, RH_CENTER, deleteBar, insertBar, firstFullBar, MIN_BARS, newSong, serialize, deserialize, melodyTicks, layout, barStarts, barAt, noteStarts, melodyBars, parseProgression, applyProgression, formatProgression, display, History, syllables, noteLyrics, lyricsText, playOrder };
 })(globalThis.Rasgueo = globalThis.Rasgueo || {});

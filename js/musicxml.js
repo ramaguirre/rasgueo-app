@@ -13,7 +13,7 @@
   "use strict";
 
   const { TPQ, spell, parseChord, QUALITIES, splitTicks, melodyTab, guitarShape, writtenChord, songMelodyTab, isTriplet, markTuplets } = R.theory;
-  const { layout, melodyBars, newSong, noteLyrics, lyricsText } = R.model;
+  const { layout, melodyBars, newSong, noteLyrics, lyricsText, rhChords, rhAnchorsOut, rhAnchorsIn } = R.model;
   const { barSteps, resolveSteps, barTicks } = R.patterns;
   const { esc, parseXml, q } = R.xml;
 
@@ -74,6 +74,18 @@
     return x + "</note>";
   }
 
+  /** Staccato, fingering and slur marks of melody note i (a slur joins notes marked "slur" to the next sounding note). */
+  function articulationXml(song, i) {
+    const n = song.melody[i];
+    let prev = null;
+    for (let k = i - 1; k >= 0; k--) if (song.melody[k].midi !== null) { prev = song.melody[k]; break; }
+    let extra = "";
+    if (prev?.slur && !n.slur) extra += '<slur type="stop" number="1"/>';
+    if (n.slur && !prev?.slur) extra += '<slur type="start" number="1"/>';
+    if (n.stacc) extra += "<articulations><staccato/></articulations>";
+    return { extra, technical: n.finger ? `<fingering>${n.finger}</fingering>` : "" };
+  }
+
   function words(text, placement, staff) {
     return `<direction placement="${placement}"><direction-type><words font-size="9">${esc(text)}</words></direction-type>${staff ? `<staff>${staff}</staff>` : ""}</direction>`;
   }
@@ -84,11 +96,12 @@
     const fifths = song.key;
     const mel = melodyBars(song);
     const guitar = song.mode === "guitar";
+    const rh = !guitar && song.rh === "on" ? rhChords(song) : null; // right-hand chords, if on
     const extra = {
-      mode: song.mode, pattern: song.pattern, guitarPattern: song.guitarPattern, latin: song.latin, tab: song.tab, diagrams: song.diagrams, bassNotation: song.bassNotation,
+      mode: song.mode, pattern: song.pattern, guitarPattern: song.guitarPattern, latin: song.latin, tab: song.tab, diagrams: song.diagrams, bassNotation: song.bassNotation, rh: song.rh, rhInversion: song.rhInversion, rhRegister: song.rhRegister,
       melodyStrings: song.melody.some((n) => n.str) ? song.melody.map((n) => n.str || 0) : undefined,
       customPatterns: song.customPatterns,
-      bars: song.bars.map((b) => ({ bass: b.bass, guitar: b.guitar, pattern: b.pattern, guitarPattern: b.guitarPattern })),
+      bars: song.bars.map((b) => ({ bass: b.bass, guitar: b.guitar, pattern: b.pattern, guitarPattern: b.guitarPattern, rhAnchors: rhAnchorsOut(b) })),
     };
     let x = '<?xml version="1.0" encoding="UTF-8"?>\n';
     x += '<!DOCTYPE score-partwise PUBLIC "-//Recordare//DTD MusicXML 4.0 Partwise//EN" "http://www.musicxml.org/dtds/partwise.dtd">\n';
@@ -128,10 +141,12 @@
           x += harmonyXml(c.sym, Math.max(0, c.t - p.t), fifths, guitar && song.diagrams !== false);
         }
         const lyric = p.first && !p.rest ? lyr[p.index] : null;
-        x += noteXml({ midi: p.rest ? null : p.midi, ticks: p.ticks, vf: p.vf, dots: p.dots, tieStart: p.tie, tieStop: prevTie && !p.rest, voice: 1, staff: guitar ? 0 : 1, fifths, lyric, tup: p });
+        const art = p.first && !p.rest ? articulationXml(song, p.index) : { extra: "", technical: "" };
+        x += noteXml({ midi: p.rest ? null : p.midi, ticks: p.ticks, vf: p.vf, dots: p.dots, tieStart: p.tie, tieStop: prevTie && !p.rest, voice: 1, staff: guitar ? 0 : 1, fifths, lyric, tup: p, ...art });
         prevTie = p.tie;
       }
       if (!guitar) {
+        if (rh) x += `<backup><duration>${len}</duration></backup>` + rhBar(rh[b], fifths);
         x += `<backup><duration>${len}</duration></backup>`;
         x += accordionBar(song, b, fifths);
       }
@@ -186,6 +201,22 @@
     }
     markTuplets(out);
     return out;
+  }
+
+  /** The right-hand chords of one bar: voice 2 on the treble staff, stems down; rests are silent gaps. */
+  function rhBar(steps, fifths) {
+    let x = "";
+    const pieces = [];
+    steps.forEach((st) => { const parts = splitTicks(st.dur); parts.forEach((d, k) => pieces.push({ st, d, k, n: parts.length, ticks: d.ticks })); });
+    markTuplets(pieces);
+    for (const p of pieces) {
+      const { st, d, k } = p;
+      if (!st.notes) { x += `<forward><duration>${d.ticks}</duration><voice>2</voice><staff>1</staff></forward>`; continue; }
+      st.notes.forEach((m, i) => {
+        x += noteXml({ midi: m, ticks: d.ticks, vf: d.vf, dots: d.dots, voice: 2, staff: 1, chord: i > 0, fifths, tieStart: k < p.n - 1, tieStop: k > 0, tup: p });
+      });
+    }
+    return x;
   }
 
   function accordionBar(song, b, fifths) {
@@ -263,6 +294,7 @@
     const measures = q.all(part, "measure");
     let pendingTie = null; // index of a melody note whose tie continues
     const lyrByNote = {};
+  const slurMarks = {}; // per note: a slur starts / stops here
     let curEnding = 0;
     measures.forEach((meas, b) => {
       const bar = { chords: [], bass: null, guitar: null };
@@ -324,6 +356,12 @@
             song.melody[pendingTie].dur += dur;
           } else {
             song.melody.push({ midi, dur });
+            const nots = q.one(el, "notations");
+            if (q.deep(nots, "staccato").length || q.deep(nots, "staccatissimo").length) song.melody[song.melody.length - 1].stacc = true;
+            const fg = parseInt(q.deep(nots, "fingering")[0]?.text, 10);
+            if (fg >= 1 && fg <= 5) song.melody[song.melody.length - 1].finger = fg;
+            const sl = q.deep(nots, "slur").map((x) => x.attrs.type);
+            slurMarks[song.melody.length - 1] = { start: sl.includes("start"), stop: sl.includes("stop") };
             const ly = q.all(el, "lyric").find((l) => (l.attrs.number || "1") === "1") || q.one(el, "lyric");
             if (ly && q.text(ly, "text")) lyrByNote[song.melody.length - 1] = { text: q.text(ly, "text"), syllabic: q.text(ly, "syllabic", "single") };
             pendingTie = song.melody.length - 1;
@@ -342,13 +380,15 @@
       song.bars.push(bar);
     });
     delete song._starts;
+    applySlurMarks(song.melody, slurMarks);
     // lyrics: one entry per sung note (rests skipped), joined back into the text form
     const sungLyr = song.melody.filter((n) => n.midi !== null).map((n) => lyrByNote[song.melody.indexOf(n)] || null);
     while (sungLyr.length && !sungLyr[sungLyr.length - 1]) sungLyr.pop();
     song.lyrics = sungLyr.length ? lyricsText(sungLyr) : "";
     if (extra) {
-      for (const k of ["mode", "pattern", "guitarPattern", "latin", "tab", "diagrams", "bassNotation", "customPatterns"]) if (extra[k] !== undefined) song[k] = extra[k];
+      for (const k of ["mode", "pattern", "guitarPattern", "latin", "tab", "diagrams", "bassNotation", "rh", "rhInversion", "rhRegister", "customPatterns"]) if (extra[k] !== undefined) song[k] = extra[k];
       (extra.bars || []).forEach((eb, i) => { if (song.bars[i]) Object.assign(song.bars[i], eb); });
+      rhAnchorsIn(song);
     }
     // merge consecutive rests produced by splitting
     song.melody = song.melody.reduce((acc, n) => {
@@ -364,6 +404,19 @@
       extra.melodyStrings.forEach((st, i) => { if (st) song.melody[i].str = st; });
     }
     return layout(song);
+  }
+
+  /** Turn slur start/stop marks (per note index) into "slur to the next note" flags. */
+  function applySlurMarks(melody, marks) {
+    let open = false;
+    let prev = null;
+    melody.forEach((n, i) => {
+      if (n.midi === null) return;
+      if (open && prev) prev.slur = true;
+      if (marks[i]?.stop) open = false;
+      if (marks[i]?.start) open = true;
+      prev = n;
+    });
   }
 
   function barStartGuess(song, b) {
@@ -387,5 +440,5 @@
     return parseChord(s) ? s : null;
   }
 
-  R.musicxml = { toMusicXml, fromMusicXml };
+  R.musicxml = { applySlurMarks, toMusicXml, fromMusicXml };
 })(globalThis.Rasgueo = globalThis.Rasgueo || {});

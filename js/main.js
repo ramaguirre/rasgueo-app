@@ -3,8 +3,8 @@
 (function (R) {
   "use strict";
 
-  const { TPQ, KEY_NAMES, durTicks, parseChord, chordName, pcName, bassMidi, spell, identifyChord, GUITAR_TUNING, songMelodyTab, isTriplet } = R.theory;
-  const { newSong, layout, serialize, deserialize, History, applyProgression, formatProgression, barStarts, noteStarts, barAt, display, syllables, firstFullBar, deleteBar, insertBar } = R.model;
+  const { TPQ, KEY_NAMES, durTicks, parseChord, chordName, pcName, bassMidi, spell, identifyChord, GUITAR_TUNING, songMelodyTab, isTriplet, voicings, chordTones } = R.theory;
+  const { newSong, layout, serialize, deserialize, History, applyProgression, formatProgression, barStarts, noteStarts, barAt, display, syllables, firstFullBar, deleteBar, insertBar, rhChords } = R.model;
   const { PRESETS, parsePattern, findPattern, patternAt, barSteps, resolveSteps, barTicks, beatTicks } = R.patterns;
   const { renderSong } = R.render;
   const { Player } = R.audio;
@@ -102,7 +102,7 @@
   function curTicks() { return durTicks(dur.code, dur.trip ? 0 : dur.dots, dur.trip); }
 
   function currentBar() {
-    if (sel.kind === "lower" || sel.kind === "chord") return sel.bar;
+    if (sel.kind === "lower" || sel.kind === "chord" || sel.kind === "rh") return sel.bar;
     if (sel.kind === "melody" && sel.index >= 0 && song.melody.length) {
       return barAt(song, noteStarts(song)[Math.min(sel.index, song.melody.length - 1)]);
     }
@@ -141,6 +141,21 @@
     const n = song.melody[sel.index];
     if (!n) return;
     commit(() => { n.dur = curTicks(); }, { quiet: true });
+  }
+
+  /** Staccato, legato (slur to the next note) and fingering on the selected melody note. */
+  function setArticulation(what, value) {
+    const n = song.melody[sel.index];
+    if (sel.kind !== "melody" || !n || n.midi === null) { say("Selecciona una nota de la melodía.", true); return; }
+    commit(() => {
+      if (what === "stacc") { if (n.stacc) delete n.stacc; else n.stacc = true; }
+      if (what === "slur") { if (n.slur) delete n.slur; else n.slur = true; }
+      if (what === "finger") { if (!value || n.finger === value) delete n.finger; else n.finger = value; }
+    }, { quiet: true });
+    updateSelPanel();
+    if (what === "stacc") say(n.stacc ? "Picado (staccato)." : "Sin picado.");
+    if (what === "slur") say(n.slur ? "Ligado a la nota siguiente (marca varias seguidas para una ligadura larga)." : "Sin ligado.");
+    if (what === "finger") say(n.finger ? `Digitación ${n.finger}.` : "Sin digitación.");
   }
 
   function toggleTie() {
@@ -349,6 +364,13 @@
   function updateSelPanel() {
     const info = $("sel-info");
     $("sel-lower").hidden = sel.kind !== "lower";
+    const mn = sel.kind === "melody" ? song.melody[sel.index] : null;
+    $("sel-melody").hidden = !mn || mn.midi === null;
+    if (mn) {
+      $("btn-stacc").classList.toggle("on", !!mn.stacc);
+      $("btn-slur").classList.toggle("on", !!mn.slur);
+      document.querySelectorAll("#fingers button").forEach((b) => b.classList.toggle("on", Number(b.dataset.f) === mn.finger));
+    }
     if (sel.kind === "melody") {
       const n = song.melody[sel.index];
       info.textContent = n
@@ -442,6 +464,10 @@
   $("bass-label").hidden = song.mode === "guitar";
   $("bass-notation").value = song.bassNotation === "spelled" ? "spelled" : "aaa";
     $("diag-label").hidden = song.mode !== "guitar";
+  $("panel-rh").hidden = song.mode === "guitar";
+  $("rh-on").checked = song.rh === "on";
+  $("rh-inv").value = String(song.rhInversion || 0);
+  $("rh-reg").value = song.rhRegister || "mid";
     $("diagrams").checked = song.diagrams !== false;
     document.querySelectorAll("#mode button").forEach((b) => b.classList.toggle("on", b.dataset.mode === mode()));
     patternOptions($("pattern"), song[patKey()]);
@@ -516,12 +542,14 @@
 
   /** One key: a melody note, or (with a bass step selected) a bass note, then on to the next step. */
   function enterNote(midi) {
+    if (sel.kind === "rh") sel = { kind: "melody", index: lastMelodyIndexBefore(sel.bar) }; // typing goes back to the melody
     if (sel.kind === "lower") writeLower([midi]);
     else insertNote(midi, false);
   }
 
   /** Several keys: a chord symbol at the melody cursor, or a chord button on the selected bass step. */
   function enterChord(ms) {
+    if (sel.kind === "rh") sel = { kind: "melody", index: lastMelodyIndexBefore(sel.bar) };
     const ch = identifyChord(ms);
     if (!ch) { say("No reconozco ese acorde.", true); return; }
     if (sel.kind === "lower") writeLower(ms, ch);
@@ -681,6 +709,36 @@
     setFret(f);
   }
 
+  // ---- right-hand chords: choose another inversion for one chord; the following ones lead on from it
+
+  const INV_NAMES = ["fundamental", "1ª inversión", "2ª inversión", "3ª inversión"];
+
+  function revoiceRh(dir) {
+    const x = rhChords(song)[sel.bar]?.[sel.step];
+    if (!x?.notes) return;
+    if (!x.sym) { say("Este acorde viene de un botón escrito a mano en el bajo: cambia ese botón.", true); return; }
+    const c = song.bars[x.sym.bar].chords[x.sym.index];
+    const ch = parseChord(c.sym);
+    const cands = voicings(ch, 45, 84);
+    const same = (a, z) => a.length === z.length && a.every((m, k) => m === z[k]);
+    let i = cands.findIndex((v) => same(v.notes, x.notes));
+    if (i < 0) i = cands.findIndex((v) => v.notes[0] >= x.notes[0]);
+    const next = cands[Math.min(cands.length - 1, Math.max(0, i + dir))];
+    if (!next || same(next.notes, x.notes)) return;
+    commit(() => { c.rh = next.notes.slice(); }, { quiet: true });
+    next.notes.forEach((m) => player.preview(m, "chord"));
+    say(`${display(c.sym, song)}: ${INV_NAMES[next.inv] || ""} (${next.notes.map((m) => noteLabel(m)).join(" ")}). Los siguientes se acomodan desde aquí.`);
+  }
+
+  function resetRh() {
+    const x = rhChords(song)[sel.bar]?.[sel.step];
+    if (!x?.sym) return;
+    const c = song.bars[x.sym.bar].chords[x.sym.index];
+    if (!c.rh) { say("Este acorde ya es automático."); return; }
+    commit(() => { delete c.rh; }, { quiet: true });
+    say("Inversión automática.");
+  }
+
   /** Empty the bar of the selected step: one rest, ready to type a bass line from scratch. */
   function clearLowerBar() {
     const b = sel.bar;
@@ -746,6 +804,8 @@
     if (ctrl && e.code === "KeyY") { e.preventDefault(); redo(); return; }
     if (ctrl && (e.key === "Delete" || e.key === "Backspace")) { e.preventDefault(); removeBar(); return; }
     if (ctrl && e.key === "Insert") { e.preventDefault(); addBar(); return; }
+    // Alt + 1..5: fingering on the selected note (Alt + 0 clears it)
+    if (e.altKey && /^Digit[0-5]$/.test(e.code)) { e.preventDefault(); setArticulation("finger", parseInt(e.code.slice(5), 10)); return; }
     if (ctrl || e.altKey) return;
 
     const lower = sel.kind === "lower";
@@ -795,11 +855,26 @@
     if (e.code === "KeyZ") { octave = Math.max(1, octave - 1); buildPiano(); updateStatus(); return; }
     if (e.code === "KeyX") { octave = Math.min(7, octave + 1); buildPiano(); updateStatus(); return; }
     if (k === "+" || k === "=" || e.code === "NumpadAdd") { e.preventDefault(); if (!lower) toggleTie(); return; }
+    if (k === "," && !lower) { e.preventDefault(); setArticulation("stacc"); return; }
+    if ((k === "-" || e.code === "NumpadSubtract") && !lower) { e.preventDefault(); setArticulation("slur"); return; }
     if (k === " ") { e.preventDefault(); togglePlay(); return; }
     if (k === "?") { $("help").showModal(); return; }
     if (k === "Escape") { if (player.playing) togglePlay(); sel = { kind: "melody", index: lastMelodyIndexBefore(currentBar()) }; render(); return; }
     if (k === "Enter") { e.preventDefault(); const b = currentBar(); const ex = song.bars[b].chords.findIndex((c) => c.t === 0); openChordEditor(b, 0, ex >= 0 ? ex : null); return; }
 
+    if (sel.kind === "rh") {
+      if (k === "ArrowUp" || k === "ArrowDown") { e.preventDefault(); revoiceRh(k === "ArrowUp" ? 1 : -1); return; }
+      if (e.code === "KeyR") { resetRh(); return; }
+      if (k === "ArrowLeft" || k === "ArrowRight") {
+        e.preventDefault();
+        const all = rhChords(song).flatMap((bar, bb) => bar.map((x, i) => ({ bar: bb, step: i, x }))).filter((y) => y.x.notes);
+        const at = all.findIndex((y) => y.bar === sel.bar && y.step === sel.step);
+        const to = all[at + (k === "ArrowRight" ? 1 : -1)];
+        if (to) { sel = { kind: "rh", bar: to.bar, step: to.step }; render(); to.x.notes.forEach((m) => player.preview(m, "chord")); }
+        return;
+      }
+      return;
+    }
     if (lower) {
       const kd = KINDS[mode()].find((x) => x.key.toLowerCase() === k.toLowerCase());
       if (kd) { e.preventDefault(); setKind(kd.kind); return; }
@@ -894,12 +969,25 @@
 
   $("score").addEventListener("mousedown", (e) => {
     if (!view) return;
+    // clicking the score takes the keyboard back from a menu, checkbox or text box
+    const f = document.activeElement;
+    if (f && f !== chordEdit && f !== document.body && typing({ target: f })) f.blur();
     const box = view.svg.getBoundingClientRect();
     const x = e.clientX - box.left;
     const y = e.clientY - box.top;
     const hit = (type) => view.regions.find((r) => r.type === type && x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h);
     const chord = hit("chord");
     if (chord) { e.preventDefault(); openChordEditor(chord.bar, song.bars[chord.bar].chords[chord.index].t, chord.index, chord.x + 6, chord.y + 4); return; }
+    const rhHit = hit("rh");
+    if (rhHit) {
+      e.preventDefault();
+      sel = { kind: "rh", bar: rhHit.bar, step: rhHit.step };
+      const x = rhChords(song)[rhHit.bar][rhHit.step];
+      x?.notes?.forEach((m) => player.preview(m, "chord"));
+      render();
+      say("Acorde de la mano derecha: ↑ ↓ otra inversión · ← → otro acorde · R automático · Esc vuelve a la melodía.");
+      return;
+    }
     const mel = hit("melody");
     if (mel && !mel.filler) {
       e.preventDefault();
@@ -1033,6 +1121,12 @@
     });
     $("btn-dot").onclick = () => { dur.dots = dur.dots ? 0 : 1; dur.trip = false; if (selByNav && sel.kind === "melody" && sel.index >= 0) setNoteDur(); updateStatus(); };
     $("btn-trip").onclick = toggleTriplet;
+    $("rh-on").onchange = () => { commit(() => { song.rh = $("rh-on").checked ? "on" : "off"; }); if (song.rh === "on") say("Acordes en la mano derecha: siguen el ritmo de los acordes del bajo."); };
+    $("rh-inv").onchange = () => commit(() => { song.rhInversion = parseInt($("rh-inv").value, 10); });
+    $("rh-reg").onchange = () => commit(() => { song.rhRegister = $("rh-reg").value; });
+    $("btn-stacc").onclick = () => setArticulation("stacc");
+    $("btn-slur").onclick = () => setArticulation("slur");
+    document.querySelectorAll("#fingers button").forEach((b) => (b.onclick = () => setArticulation("finger", Number(b.dataset.f))));
     $("btn-del-bar").onclick = removeBar;
     $("btn-ins-bar").onclick = addBar;
     $("btn-rest").onclick = () => insertNote(null);

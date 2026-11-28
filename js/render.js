@@ -5,7 +5,7 @@
   "use strict";
 
   const { spell, KEY_NAMES, melodyTab, parseChord, guitarShape, writtenChord, songMelodyTab, isTriplet, tripletNominal, markTuplets } = R.theory;
-  const { melodyBars, display, noteLyrics } = R.model;
+  const { melodyBars, display, noteLyrics, rhChords } = R.model;
   const { barSteps, resolveSteps } = R.patterns;
 
   const SEL = "#d62828";
@@ -41,6 +41,9 @@
     const width = Math.max(360, opts.width || el.clientWidth || 1000);
     const guitar = song.mode === "guitar";
     const mel = melodyBars(song);
+    // right-hand chords (accordion): a second voice on the treble staff, stems down
+    const rhOn = !guitar && song.rh === "on";
+    const rh = rhOn ? rhChords(song) : null;
     const lower = song.barLengths.map((_, b) => {
       const steps = resolveSteps(song, b, barSteps(song, b, guitar ? "guitar" : "accordion"), guitar ? "guitar" : "accordion");
       return steps;
@@ -80,6 +83,8 @@
     const fifths = song.key;
     const keyName = KEY_NAMES[fifths];
     let pendingTie = null; // melody note waiting for its tied continuation
+    let slur = null; // an open legato slur: {note (VexFlow), line}
+    let lastSung = null; // the last sounding melody note drawn, and its line (to close slurs at a line end)
     const tabPos = song.mode === "guitar" && song.tab === "melody" ? songMelodyTab(song) : [];
 
     // title
@@ -142,13 +147,22 @@
         const accT = accidentals(fifths);
         const mNotes = mel[b].map((p) => {
           let n;
-          if (p.rest) {
+          if (p.rest && p.filler && rhOn) {
+            n = new VF.GhostNote({ duration: p.vf, dots: p.dots }); // empty melody under right-hand chords: no rests
+          } else if (p.rest) {
             n = new VF.StaveNote({ keys: ["b/4"], duration: p.vf + "r", dots: p.dots });
           } else {
             const s = spell(p.midi, fifths);
-            n = new VF.StaveNote({ keys: [VFKEY(s)], duration: p.vf, dots: p.dots, auto_stem: true });
+            n = new VF.StaveNote({ keys: [VFKEY(s)], duration: p.vf, dots: p.dots, ...(rhOn ? { stem_direction: 1 } : { auto_stem: true }) });
             const a = accT(s);
             if (a) n.addModifier(new VF.Accidental(a), 0);
+            // articulations live on the note, drawn on its first piece only
+            const note = song.melody[p.index];
+            if (p.first && note?.stacc) {
+              const up = n.getStemDirection() === 1;
+              n.addModifier(new VF.Articulation("a.").setPosition(up ? VF.Modifier.Position.BELOW : VF.Modifier.Position.ABOVE), 0);
+            }
+            if (p.first && note?.finger) n.addModifier(new VF.Annotation(String(note.finger)).setFont("Arial", 10, "italic").setVerticalJustification(VF.Annotation.VerticalJustify.TOP), 0);
           }
           if (p.dots) VF.Dot.buildAndAttach([n], { all: true });
           const isSel = sel.kind === "melody" && p.index !== null && p.index === sel.index;
@@ -216,6 +230,26 @@
             });
         }
         const voices = [voiceM];
+        // the right-hand chord voice
+        let voiceR = null;
+        let rNotes = [];
+        if (rhOn) {
+          const accR = accidentals(fifths);
+          rNotes = rh[b].map((x, i) => {
+            const d = durOf(x.dur);
+            if (!x.notes) return new VF.GhostNote({ duration: d.vf, dots: d.dots });
+            const sp = x.notes.map((m) => spell(m, fifths));
+            const n = new VF.StaveNote({ keys: sp.map(VFKEY), duration: d.vf, dots: d.dots, stem_direction: -1 });
+            sp.forEach((q, k) => { const a = accR(q); if (a) n.addModifier(new VF.Accidental(a), k); });
+            if (d.dots) VF.Dot.buildAndAttach([n], { all: true });
+            if (sel.kind === "rh" && sel.bar === b && sel.step === i) n.setStyle({ fillStyle: SEL, strokeStyle: SEL });
+            return n;
+          });
+          voiceR = new VF.Voice({ num_beats: song.barLengths[b] / 3, beat_value: 32 }).setMode(VF.Voice.Mode.SOFT);
+          bracket(rNotes, rh[b].map((x) => ({ ticks: x.dur })));
+          voiceR.addTickables(rNotes);
+          voices.push(voiceR);
+        }
         let voiceL = null;
         if (lNotes.length) {
           voiceL = new VF.Voice({ num_beats: song.barLengths[b] / 3, beat_value: 32 }).setMode(VF.Voice.Mode.SOFT);
@@ -228,10 +262,11 @@
         top.setNoteStartX(startX);
         bot?.setNoteStartX(startX);
         const fmt = new VF.Formatter();
-        fmt.joinVoices([voiceM]);
+        fmt.joinVoices(voiceR ? [voiceM, voiceR] : [voiceM]);
         if (voiceL) fmt.joinVoices([voiceL]);
         fmt.format(voices, Math.max(20, bx + w - startX - 14));
         voiceM.draw(ctx, top);
+        if (voiceR) voiceR.draw(ctx, top);
         if (voiceL) voiceL.draw(ctx, bot);
         tuplets.forEach((tp) => tp.setContext(ctx).draw());
         // VexFlow attaches dots to stemmed tab notes but does not draw them: put them beside the stem
@@ -248,7 +283,9 @@
         // beams for eighths and shorter, grouped by beat
         try {
           const groups = VF.Beam.getDefaultBeamGroups(`${song.time[0]}/${song.time[1]}`);
-          VF.Beam.generateBeams(mNotes.filter((n) => n instanceof VF.StaveNote), { groups, beam_rests: false }).forEach((bm) => bm.setContext(ctx).draw());
+          const keep = { groups, beam_rests: false, maintain_stem_directions: rhOn };
+          VF.Beam.generateBeams(mNotes.filter((n) => n instanceof VF.StaveNote), keep).forEach((bm) => bm.setContext(ctx).draw());
+          if (rhOn) VF.Beam.generateBeams(rNotes.filter((n) => n instanceof VF.StaveNote), { ...keep, maintain_stem_directions: true }).forEach((bm) => bm.setContext(ctx).draw());
         } catch { /* beaming is cosmetic */ }
 
         // ---- ties in the melody (also across bars and lines)
@@ -264,6 +301,21 @@
             pendingTie = null;
           }
           if (p.tie) pendingTie = { note: n, index: p.index, line: li };
+        });
+
+        // ---- legato slurs: a note marked "slur" is joined to the next sounding note
+        mel[b].forEach((p, i) => {
+          if (!p.first || p.rest) return;
+          const n = mNotes[i];
+          const note = song.melody[p.index];
+          const curve = (a, z) => slurPath(svg, a, z);
+          if (slur && slur.line !== li) {
+            // the slur crosses a line break: finish it at the end of the last line, go on from here
+            if (lastSung && lastSung.note !== slur.note) curve(slur.note, lastSung.note);
+            slur = { note: n, line: li };
+          }
+          if (slur && !note.slur) { if (slur.note !== n) curve(slur.note, n); slur = null; } else if (!slur && note.slur) slur = { note: n, line: li };
+          lastSung = { note: n, line: li };
         });
 
         // ---- lyrics: one syllable under the start of each sung note
@@ -328,6 +380,10 @@
             svg.appendChild(r);
           }
         }
+        rNotes.forEach((n, i) => {
+          const bb = n instanceof VF.StaveNote ? n.getBoundingBox?.() : null;
+          if (bb) regions.push({ type: "rh", bar: b, step: i, x: bb.getX() - 2, y: bb.getY() - 2, w: bb.getW() + 4, h: bb.getH() + 4 });
+        });
         regions.push({ type: "bar", bar: b, x: bx, y: top.getYForLine(-1), w, h: top.getYForLine(5) - top.getYForLine(-1) });
 
         // ---- chord symbols above the melody, placed at their tick
@@ -400,6 +456,27 @@
     function noteY(n) {
       try { return n.getYs()[0]; } catch { return null; }
     }
+  }
+
+  /**
+   * A legato slur from note a to note z, drawn as an arc beside the noteheads: below them when
+   * both stems point up, above them otherwise (as engravers place slurs).
+   */
+  function slurPath(svg, a, z) {
+    const head = (n) => ({ x: n.getAbsoluteX() + 6, y: n.getYs()[0], up: n.getStemDirection() === 1 });
+    const A = head(a);
+    const Z = head(z);
+    const below = A.up && Z.up;
+    const d = below ? 1 : -1;
+    const y1 = A.y + d * 9;
+    const y2 = Z.y + d * 9;
+    const lift = d * Math.min(22, 8 + Math.abs(Z.x - A.x) / 12);
+    const yc = (below ? Math.max(y1, y2) : Math.min(y1, y2)) + lift;
+    const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    // a filled crescent (two curves) reads like an engraved slur: thin at the ends, thicker in the middle
+    const dd = `M${A.x},${y1} Q${(A.x + Z.x) / 2},${yc} ${Z.x},${y2} Q${(A.x + Z.x) / 2},${yc - d * 2.2} ${A.x},${y1} Z`;
+    Object.entries({ d: dd, fill: "#111", stroke: "#111", "stroke-width": 0.6, class: "slur" }).forEach(([k, v]) => path.setAttribute(k, v));
+    svg.appendChild(path);
   }
 
   /**

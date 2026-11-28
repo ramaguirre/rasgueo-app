@@ -20,6 +20,7 @@
     const bs = barStarts(song);
     const mel = melodyBars(song);
     const mode = song.mode === "guitar" ? "guitar" : "accordion";
+    const rh = mode === "accordion" && song.rh === "on" ? R.model.rhChords(song) : null;
     let order = playOrder(song);
     const k0 = Math.max(0, order.indexOf(fromBar));
     order = order.slice(k0);
@@ -37,7 +38,8 @@
         const dur = next === b + 1 ? left : Math.min(left, len - p.t);
         ev.push({ t: T + p.t, dur, midi: [n.midi], part: "melody", ref: { kind: "melody", index: p.index } });
       }
-      const steps = resolveSteps(song, b, barSteps(song, b, mode), mode);
+    if (rh) rh[b].forEach((x, i) => { if (x.notes) ev.push({ t: T + x.t, dur: x.dur, midi: x.notes, part: "rh", ref: { kind: "rh", bar: b, step: i } }); });
+    const steps = resolveSteps(song, b, barSteps(song, b, mode), mode);
       steps.forEach((s, i) => {
         const t = T + s.t;
         const ref = { kind: "lower", bar: b, step: i };
@@ -169,6 +171,7 @@
         if (e.part === "melody") this.reed(e.midi[0], at, len, 0.32 * this.volume.melody, "melody");
         else if (e.part === "bass") e.midi.forEach((m, i) => this.reed(m, at, len * 0.8, (i ? 0.1 : 0.22) * this.volume.lower, "bass"));
         else if (e.part === "chord") e.midi.forEach((m) => this.reed(m, at, len * 0.6, 0.09 * this.volume.lower, "chord"));
+        else if (e.part === "rh") e.midi.forEach((m) => this.reed(m, at, len * 0.7, 0.08 * this.volume.melody, "chord"));
         else if (e.part === "guitar") {
           if (e.strum === "mute") { this.chop(at); continue; }
           const order = e.strum === "up" ? [...e.midi].sort((a, b) => b - a) : [...e.midi].sort((a, b) => a - b);

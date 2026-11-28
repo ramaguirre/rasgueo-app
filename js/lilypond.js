@@ -12,7 +12,7 @@
   "use strict";
 
   const { TPQ, spell, parseChord, splitTicks, durTicks, KEY_NAMES, melodyTab, guitarShape, writtenChord, songMelodyTab, markTuplets } = R.theory;
-  const { layout, melodyBars, newSong, barStarts, syllables, lyricsText } = R.model;
+  const { layout, melodyBars, newSong, barStarts, syllables, lyricsText, rhChords, rhAnchorsOut, rhAnchorsIn } = R.model;
   const { barSteps, resolveSteps, barTicks } = R.patterns;
 
   const LILY_DUR = { w: "1", h: "2", q: "4", 8: "8", 16: "16", 32: "32" };
@@ -33,6 +33,14 @@
     if (ticks % (TPQ / 2) === 0) return `8*${ticks / (TPQ / 2)}`;
     if (ticks % (TPQ / 4) === 0) return `16*${ticks / (TPQ / 4)}`;
     return `1*${ticks}/${TPQ * 4}`; // any other length (e.g. a triplet span) as a fraction of a whole
+  }
+
+  /** LilyPond marks of melody note i: "-." staccato, "-3" fingering, "(" / ")" slur start / end. */
+  function articulation(song, i) {
+    const n = song.melody[i];
+    let prev = null;
+    for (let k = i - 1; k >= 0; k--) if (song.melody[k].midi !== null) { prev = song.melody[k]; break; }
+    return (n.stacc ? "-." : "") + (n.finger ? `-${n.finger}` : "") + (prev?.slur && !n.slur ? ")" : "") + (n.slur && !prev?.slur ? "(" : "");
   }
 
   /** Wrap the tokens of triplet pieces in "\\tuplet 3/2 { ... }" (pieces carry tupStart / tupStop). */
@@ -67,10 +75,10 @@
     const fifths = song.key;
     const mel = melodyBars(song);
     const extra = {
-      mode: song.mode, pattern: song.pattern, guitarPattern: song.guitarPattern, latin: song.latin, tab: song.tab, diagrams: song.diagrams, bassNotation: song.bassNotation,
+      mode: song.mode, pattern: song.pattern, guitarPattern: song.guitarPattern, latin: song.latin, tab: song.tab, diagrams: song.diagrams, bassNotation: song.bassNotation, rh: song.rh, rhInversion: song.rhInversion, rhRegister: song.rhRegister,
       melodyStrings: song.melody.some((n) => n.str) ? song.melody.map((n) => n.str || 0) : undefined,
       customPatterns: song.customPatterns,
-      bars: song.bars.map((b) => ({ bass: b.bass, guitar: b.guitar, pattern: b.pattern, guitarPattern: b.guitarPattern })),
+      bars: song.bars.map((b) => ({ bass: b.bass, guitar: b.guitar, pattern: b.pattern, guitarPattern: b.guitarPattern, rhAnchors: rhAnchorsOut(b) })),
     };
     const partial = song.pickup ? `\\partial ${lilyLen(song.pickup)} ` : "";
     let out = '\\version "2.24.0"\n';
@@ -82,7 +90,7 @@
     out += "melodia = {\n  \\clef treble \\global " + partial + "\n";
     mel.forEach((pieces, b) => {
       const rc = repeatCommands(song, b);
-      out += "  " + (rc ? rc + " " : "") + tuplets(pieces.map((p) => (p.rest ? "r" : lilyPitch(p.midi, fifths)) + LILY_DUR[p.vf] + ".".repeat(p.dots) + (p.tie ? "~" : "")), pieces) + " |\n";
+      out += "  " + (rc ? rc + " " : "") + tuplets(pieces.map((p) => (p.rest ? "r" : lilyPitch(p.midi, fifths)) + LILY_DUR[p.vf] + ".".repeat(p.dots) + (p.first && !p.rest ? articulation(song, p.index) : "") + (p.tie ? "~" : "")), pieces) + " |\n";
     });
     const rcEnd = repeatCommands(song, mel.length);
     if (rcEnd) out += "  " + rcEnd + "\n";
@@ -124,8 +132,29 @@
       out += "izquierda = {\n  \\clef bass \\global " + partial + "\n";
       song.barLengths.forEach((len, b) => (out += "  " + accordionBar(song, b, fifths) + " |\n"));
       out += "}\n\n";
+      const rh = song.rh === "on" ? rhChords(song) : null;
+      if (rh) {
+        // right-hand chords: a second voice on the treble staff, silent spacers where it rests
+        out += "derecha = {\n  \\global " + partial + "\n";
+        rh.forEach((steps) => {
+          const pieces = [];
+          steps.forEach((st) => { const parts = splitTicks(st.dur); parts.forEach((d, k) => pieces.push({ st, d, k, n: parts.length, ticks: d.ticks })); });
+          markTuplets(pieces);
+          const toks = pieces.map(({ st, d, k, n }) => {
+            const dur = LILY_DUR[d.vf] + ".".repeat(d.dots);
+            if (!st.notes) return "s" + dur;
+            return `<${st.notes.map((m) => lilyPitch(m, fifths)).join(" ")}>${dur}${k < n - 1 ? "~" : ""}`;
+          });
+          out += "  " + tuplets(toks, pieces) + " |\n";
+        });
+        out += "}\n\n";
+      }
+      const lyr = lyricTokens(song);
+      const treble = rh
+        ? "\\new Staff << \\new Voice = \"mel\" { \\voiceOne \\melodia } \\new Voice { \\voiceTwo \\derecha } >>" + (lyr ? `\n      \\new Lyrics \\lyricsto "mel" { ${lyr} }` : "")
+        : "\\new Staff \\melodia" + addLyrics(song);
       out += "\\score {\n  <<\n    \\new ChordNames \\acordes\n    \\new PianoStaff \\with { instrumentName = \"Acordeón\" } <<\n";
-      out += "      \\new Staff \\melodia" + addLyrics(song) + "\n      \\new Staff \\izquierda\n    >>\n  >>\n  \\layout { }\n  \\midi { }\n}\n";
+      out += "      " + treble + "\n      \\new Staff \\izquierda\n    >>\n  >>\n  \\layout { }\n  \\midi { }\n}\n";
     }
     return out;
   }
@@ -146,11 +175,15 @@
   }
 
   /** " \\addlyrics { "Ca" -- "mi" ... }" for the song's lyrics, or "" (LilyPond skips rests and tied notes itself). */
-  function addLyrics(song) {
+  function lyricTokens(song) {
     const syl = syllables(song.lyrics);
     if (!syl.length) return "";
-    const toks = syl.map((x) => (x ? str(x.text) + (x.syllabic === "begin" || x.syllabic === "middle" ? " --" : "") : "_"));
-    return ` \\addlyrics { ${toks.join(" ")} }`;
+    return syl.map((x) => (x ? str(x.text) + (x.syllabic === "begin" || x.syllabic === "middle" ? " --" : "") : "_")).join(" ");
+  }
+
+  function addLyrics(song) {
+    const lyr = lyricTokens(song);
+    return lyr ? ` \\addlyrics { ${lyr} }` : "";
   }
 
   /**
@@ -269,6 +302,9 @@
       String.raw`<(?<ch>[^<>]*)>(?<cd>\d*)(?<cdot>\.*)(?<ctie>~?)`,
       NB + String.raw`(?<nl>[a-g])(?<na>(?:is|es|s)*)(?![A-Za-z])(?<no>[',]*)[!?]?(?:=[',]*)?(?<nd>\d*)(?<ndot>\.*)(?:\*(?<nm>\d+)(?:\/(?<nv>\d+))?)?(?<ntie>~?)`,
       NB + String.raw`(?<r>[rRs])(?![A-Za-z])(?<rd>\d*)(?<rdot>\.*)(?:\*(?<rm>\d+))?`,
+      String.raw`(?<art>-\.)`,
+      String.raw`(?<fing>[-^_](?<fd>[1-5])(?![0-9]))`,
+      String.raw`(?<sl>[()])`,
       String.raw`"(?:[^"\\]|\\.)*"`,
       String.raw`[{}|~]`,
     ].join("|"), "g");
@@ -374,6 +410,11 @@
         continue;
       }
       if (s === "~" && notes.length) notes[notes.length - 1].tie = true;
+      // marks after a note belong to that note
+      const last = notes[notes.length - 1];
+      if (g.art && last) last.stacc = true;
+      if (g.fd && last) last.finger = parseInt(g.fd, 10);
+      if (g.sl && last) { if (g.sl === "(") last.ss = true; else last.se = true; }
     }
     return { notes, info, markers };
   }
@@ -454,11 +495,17 @@
     song.melody = [];
     for (const n of melody?.notes || []) {
       const last = song.melody[song.melody.length - 1];
-      if (last && last.tie && last.midi === n.midi && n.midi !== null) { last.dur += n.dur; last.tie = n.tie; continue; }
+      if (last && last.tie && last.midi === n.midi && n.midi !== null) { last.dur += n.dur; last.tie = n.tie; if (n.se) last.se = true; continue; }
       if (last && last.midi === null && n.midi === null) { last.dur += n.dur; continue; }
-      song.melody.push({ midi: n.midi, dur: n.dur, ...(n.tie ? { tie: true } : {}) });
+      const keep = {};
+      for (const k of ["tie", "stacc", "finger", "ss", "se"]) if (n[k]) keep[k] = n[k];
+      song.melody.push({ midi: n.midi, dur: n.dur, ...keep });
     }
-    song.melody.forEach((n) => delete n.tie);
+    // slur "(" ... ")" -> "slur to the next note" flags
+    const marks = {};
+    song.melody.forEach((n, i) => { if (n.ss || n.se) marks[i] = { start: !!n.ss, stop: !!n.se }; });
+    R.musicxml.applySlurMarks(song.melody, marks);
+    song.melody.forEach((n) => { delete n.tie; delete n.ss; delete n.se; });
     while (song.melody.length && song.melody[song.melody.length - 1].midi === null) song.melody.pop();
     layout(song);
 
@@ -479,8 +526,9 @@
     if (lyricBlocks.length) song.lyrics = parseLyrics(lyricBlocks[0].body);
     applyMarkers(song, melody?.markers || []);
     if (extra) {
-      for (const k of ["mode", "pattern", "guitarPattern", "latin", "tab", "diagrams", "bassNotation", "customPatterns"]) if (extra[k] !== undefined) song[k] = extra[k];
+      for (const k of ["mode", "pattern", "guitarPattern", "latin", "tab", "diagrams", "bassNotation", "rh", "rhInversion", "rhRegister", "customPatterns"]) if (extra[k] !== undefined) song[k] = extra[k];
       (extra.bars || []).forEach((eb, i) => { if (song.bars[i]) Object.assign(song.bars[i], eb); });
+      rhAnchorsIn(song);
     }
     // strings chosen by hand for the melody tab (only if the notes still line up one to one)
     if (extra?.melodyStrings?.length === song.melody.length) {

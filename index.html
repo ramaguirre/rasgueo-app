@@ -99,6 +99,15 @@
       <div class="panel" id="panel-sel">
         <h3>Selección</h3>
         <div id="sel-info" class="small">Nada seleccionado.</div>
+        <div id="sel-melody" hidden>
+          <div class="row">
+            <button id="btn-stacc" title="Picado / staccato (,)">picado ,</button>
+            <button id="btn-slur" title="Ligado a la nota siguiente (-)">ligado ‒</button>
+          </div>
+          <div class="row small" id="fingers">Digitación (Alt+n):
+            <button data-f="1">1</button><button data-f="2">2</button><button data-f="3">3</button><button data-f="4">4</button><button data-f="5">5</button>
+          </div>
+        </div>
         <div id="sel-lower" hidden>
           <div class="kinds" id="kinds"></div>
           <div class="row"><button id="btn-reset-bar" title="R">Volver al patrón (R)</button> <button id="btn-clear-bar" title="Mayús + Supr">Vaciar compás</button></div>
@@ -116,6 +125,17 @@
           <button id="btn-ins-bar" title="Ctrl + Insert">Insertar compás antes</button>
           <button id="btn-del-bar" title="Ctrl + Supr">Borrar compás</button>
         </div>
+      </div>
+      <div class="panel" id="panel-rh">
+        <h3>Mano derecha</h3>
+        <label class="small"><input type="checkbox" id="rh-on"> Acordes que siguen a los acordes del bajo</label>
+        <div class="row small">Primer acorde:
+          <select id="rh-inv"><option value="0">fundamental</option><option value="1">1ª inversión</option><option value="2">2ª inversión</option><option value="3">3ª inversión</option></select>
+        </div>
+        <div class="row small">Registro:
+          <select id="rh-reg"><option value="low">grave</option><option value="mid">medio</option><option value="high">agudo</option></select>
+        </div>
+        <div class="small">Los demás acordes eligen la inversión más cercana (menos movimiento de la mano). Clic en un acorde y <kbd>↑</kbd><kbd>↓</kbd> para otra inversión: los siguientes se acomodan desde ahí. <kbd>R</kbd> vuelve a lo automático.</div>
       </div>
       <div class="panel" id="panel-pattern">
         <h3>Patrón</h3>
@@ -146,6 +166,7 @@
         <h4>Duración (antes de la nota)</h4>
         <p><kbd>1</kbd> redonda · <kbd>2</kbd> blanca · <kbd>4</kbd> negra · <kbd>8</kbd> corchea · <kbd>6</kbd> semicorchea · <kbd>.</kbd> puntillo<br>
         Con una nota seleccionada a mano, la duración cambia esa nota.</p>
+        <p><kbd>,</kbd> picado (staccato) · <kbd>-</kbd> ligado a la nota siguiente (varias seguidas = ligadura larga) · <kbd>Alt</kbd>+<kbd>1</kbd>…<kbd>5</kbd> digitación (<kbd>Alt</kbd>+<kbd>0</kbd> la quita)</p>
         <p><kbd>3</kbd> tresillo (tres notas en el tiempo de dos; vuelve a pulsar para salir; con una nota seleccionada, la cambia) · <kbd>0</kbd> silencio · <kbd>+</kbd> ligadura · <kbd>←</kbd><kbd>→</kbd> moverse · <kbd>↑</kbd><kbd>↓</kbd> semitono (<kbd>Ctrl</kbd>: octava) · <kbd>⌫</kbd> borrar</p>
       </div>
       <div>
