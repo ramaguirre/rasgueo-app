@@ -1,0 +1,993 @@
+// The editor: wires the page, the keyboard and the mouse to the song.
+
+(function (R) {
+  "use strict";
+
+  const { TPQ, KEY_NAMES, durTicks, parseChord, chordName, pcName, bassMidi, spell } = R.theory;
+  const { newSong, layout, serialize, deserialize, History, applyProgression, formatProgression, barStarts, noteStarts, barAt, display, syllables } = R.model;
+  const { PRESETS, parsePattern, findPattern, patternAt, barSteps, resolveSteps, barTicks, beatTicks } = R.patterns;
+  const { renderSong } = R.render;
+  const { Player } = R.audio;
+  const { toMusicXml, fromMusicXml } = R.musicxml;
+  const { mxlToXml } = R.zip;
+  const { toLilyPond, fromLilyPond } = R.lilypond;
+
+  const $ = (id) => document.getElementById(id);
+  const STORE = "rasgueo.song";
+  const LIB = "rasgueo.patterns";
+
+  // Physical keys (layout independent) laid out like a piano: semitones above C of the current octave.
+  const PIANO = {
+    KeyA: 0, KeyW: 1, KeyS: 2, KeyE: 3, KeyD: 4, KeyF: 5, KeyT: 6, KeyG: 7, KeyY: 8, KeyH: 9, KeyU: 10, KeyJ: 11,
+    KeyK: 12, KeyO: 13, KeyL: 14, KeyP: 15, Semicolon: 16, Quote: 17,
+  };
+  const PIANO_LABEL = { 0: "A", 1: "W", 2: "S", 3: "E", 4: "D", 5: "F", 6: "T", 7: "G", 8: "Y", 9: "H", 10: "U", 11: "J", 12: "K", 13: "O", 14: "L", 15: "P", 16: "Ñ" };
+  const DURS = [
+    { code: 1, key: "1", glyph: "𝅝", name: "redonda" },
+    { code: 2, key: "2", glyph: "𝅗𝅥", name: "blanca" },
+    { code: 4, key: "4", glyph: "♩", name: "negra" },
+    { code: 8, key: "8", glyph: "♪", name: "corchea" },
+    { code: 16, key: "6", glyph: "𝅘𝅥𝅯", name: "semicorchea" },
+  ];
+  const KINDS = {
+    accordion: [
+      { kind: "B", key: "B", label: "Bajo" }, { kind: "A", key: "N", label: "Alterno" }, { kind: "T", key: "M", label: "Contrabajo" },
+      { kind: "C", key: "C", label: "Acorde" }, { kind: "S", key: "0", label: "Silencio" },
+    ],
+    guitar: [
+      { kind: "B", key: "B", label: "Bajo" }, { kind: "A", key: "N", label: "Alterno" }, { kind: "v", key: "C", label: "↓ Abajo" },
+      { kind: "^", key: "V", label: "↑ Arriba" }, { kind: "X", key: "M", label: "✕ Chasquido" }, { kind: "S", key: "0", label: "Silencio" },
+    ],
+  };
+
+  let song = load();
+  const history = new History();
+  let sel = { kind: "melody", index: song.melody.length - 1 };
+  let selByNav = false; // true when the selection was made by clicking/arrows (then a duration key changes that note)
+  let dur = { code: 4, dots: 0 };
+  let octave = 4;
+  let view = null; // last render: {regions, svg}
+  const player = new Player();
+
+  // ---------------------------------------------------------------- persistence
+
+  function load() {
+    try {
+      const t = localStorage.getItem(STORE);
+      if (t) return deserialize(t);
+    } catch { /* storage blocked or bad data: start fresh */ }
+    return demoSong();
+  }
+
+  function save() {
+    try { localStorage.setItem(STORE, serialize(song)); } catch { /* private window */ }
+  }
+
+  function library() {
+    try { return JSON.parse(localStorage.getItem(LIB) || "[]"); } catch { return []; }
+  }
+
+  function saveLibrary(list) {
+    try { localStorage.setItem(LIB, JSON.stringify(list)); } catch { /* ignore */ }
+  }
+
+  function demoSong() {
+    const s = newSong();
+    s.title = "Vals de ejemplo";
+    s.time = [3, 4];
+    layout(s);
+    const n = (m, d) => ({ midi: m, dur: d });
+    s.melody = [n(64, 24), n(67, 24), n(72, 24), n(71, 48), n(67, 24), n(65, 24), n(67, 24), n(71, 24), n(74, 72),
+      n(72, 24), n(71, 24), n(69, 24), n(67, 48), n(65, 24), n(64, 24), n(62, 24), n(60, 24), n(64, 72)];
+    layout(s);
+    applyProgression(s, "| C | G7 | G7 | G7 | F | C | G7 | C |");
+    return s;
+  }
+
+  // ---------------------------------------------------------------- changes
+
+  /** Every edit goes through here: undo point, layout, autosave, redraw. */
+  function commit(fn, { quiet = false } = {}) {
+    history.push(song);
+    fn();
+    layout(song);
+    save();
+    render();
+    if (!quiet) syncControls();
+  }
+
+  function mode() { return song.mode === "guitar" ? "guitar" : "accordion"; }
+  function lowerKey() { return song.mode === "guitar" ? "guitar" : "bass"; }
+  function patKey() { return song.mode === "guitar" ? "guitarPattern" : "pattern"; }
+  function curTicks() { return durTicks(dur.code, dur.dots); }
+
+  function currentBar() {
+    if (sel.kind === "lower" || sel.kind === "chord") return sel.bar;
+    if (sel.kind === "melody" && sel.index >= 0 && song.melody.length) {
+      return barAt(song, noteStarts(song)[Math.min(sel.index, song.melody.length - 1)]);
+    }
+    return song.pickup ? 1 : 0;
+  }
+
+  // ---- melody
+
+  function insertNote(midi) {
+    const note = { midi, dur: curTicks() };
+    commit(() => { song.melody.splice(sel.index + 1, 0, note); });
+    sel = { kind: "melody", index: sel.index + 1 };
+    selByNav = false;
+    if (midi !== null) player.preview(midi, "melody");
+    render();
+    say(midi === null ? "Silencio" : `${noteLabel(midi)} · ${DURS.find((d) => d.code === dur.code).name}${dur.dots ? " con puntillo" : ""}`);
+  }
+
+  function deleteNote(backward = true) {
+    if (sel.kind !== "melody" || sel.index < 0 || !song.melody.length) return;
+    const i = sel.index;
+    commit(() => song.melody.splice(i, 1));
+    sel = { kind: "melody", index: backward ? i - 1 : Math.min(i, song.melody.length - 1) };
+    render();
+  }
+
+  function transposeNote(delta) {
+    const n = song.melody[sel.index];
+    if (!n || n.midi === null) return;
+    commit(() => { n.midi = Math.max(21, Math.min(108, n.midi + delta)); }, { quiet: true });
+    player.preview(n.midi);
+    say(noteLabel(n.midi));
+  }
+
+  function setNoteDur() {
+    const n = song.melody[sel.index];
+    if (!n) return;
+    commit(() => { n.dur = curTicks(); }, { quiet: true });
+  }
+
+  function toggleTie() {
+    const n = song.melody[sel.index];
+    if (!n || n.midi === null) return;
+    commit(() => { if (n.tie) delete n.tie; else n.tie = true; }, { quiet: true });
+  }
+
+  function noteLabel(midi) {
+    const s = spell(midi, song.key);
+    return pcName(midi % 12, song.key, song.latin) + s.octave;
+  }
+
+  // ---- accompaniment (lower staff)
+
+  function stepsOf(b) {
+    return song.bars[b][lowerKey()] || barSteps(song, b, mode()).map((s) => ({ kind: s.kind, dur: s.dur }));
+  }
+
+  /** Edit the steps of bar b by hand (the first edit copies the automatic ones). */
+  function editLower(b, fn) {
+    commit(() => {
+      const steps = stepsOf(b).map((s) => ({ ...s }));
+      fn(steps);
+      song.bars[b][lowerKey()] = steps;
+    }, { quiet: true });
+    updateSelPanel();
+  }
+
+  function setKind(kind) {
+    const { bar, step } = sel;
+    editLower(bar, (steps) => {
+      if (!steps[step]) return;
+      steps[step].kind = kind;
+      delete steps[step].midi;
+    });
+    const r = resolveSteps(song, bar, stepsOf(bar), mode())[step];
+    previewStep(r);
+  }
+
+  function shiftLower(delta, diatonic = false) {
+    const { bar, step } = sel;
+    const r = resolveSteps(song, bar, stepsOf(bar), mode())[step];
+    if (!r || !["B", "A", "T"].includes(r.kind) || mode() === "guitar") {
+      say(mode() === "guitar" ? "En guitarra el bajo sale del acorde: cambia el acorde o el tipo de paso." : "Para mover un acorde, cambia el acorde arriba del pentagrama.", true);
+      return;
+    }
+    const midi = diatonic ? diatonicShift(r.midi, delta) : r.midi + delta;
+    editLower(bar, (steps) => { steps[step].midi = Math.max(28, Math.min(64, midi)); });
+    player.preview(midi, "bass");
+  }
+
+  function setLowerPitchClass(pc) {
+    const { bar, step } = sel;
+    if (mode() === "guitar") { say("En guitarra el bajo sale del acorde.", true); return; }
+    editLower(bar, (steps) => {
+      const s = steps[step];
+      if (!s) return;
+      if (!["B", "A", "T"].includes(s.kind)) s.kind = "B";
+      s.midi = bassMidi(pc);
+    });
+    player.preview(bassMidi(pc), "bass");
+    say(`Bajo ${pcName(pc, song.key, song.latin)}`);
+  }
+
+  function setLowerDur(ticks) {
+    const { bar, step } = sel;
+    editLower(bar, (steps) => {
+      const s = steps[step];
+      if (!s) return;
+      const old = s.dur;
+      s.dur = ticks;
+      if (ticks < old) steps.splice(step + 1, 0, { kind: "S", dur: old - ticks }); // the gap becomes a rest you can change
+      else {
+        let over = ticks - old;
+        let j = step + 1;
+        while (over > 0 && j < steps.length) {
+          if (steps[j].dur <= over) { over -= steps[j].dur; steps.splice(j, 1); } else { steps[j].dur -= over; over = 0; }
+        }
+        if (over > 0) s.dur -= over; // cannot pass the barline
+      }
+    });
+  }
+
+  function resetBar(b) {
+    if (!song.bars[b][lowerKey()]) { say("Este compás ya sigue el patrón."); return; }
+    commit(() => { song.bars[b][lowerKey()] = null; }, { quiet: true });
+    say(`Compás ${barLabel(b)} vuelve al patrón.`);
+    updateSelPanel();
+  }
+
+  function previewStep(r) {
+    if (!r || r.kind === "S") return;
+    if (mode() === "guitar") (r.strings || []).forEach((n) => player.preview(n.midi, "guitar"));
+    else if (r.chord) r.chord.notes.forEach((m) => player.preview(m, "chord"));
+    else player.preview(r.midi, "bass");
+  }
+
+  function diatonicShift(midi, steps) {
+    const tonic = ((song.key * 7) % 12 + 12) % 12;
+    const scale = [0, 2, 4, 5, 7, 9, 11].map((i) => (tonic + i) % 12);
+    let m = midi;
+    const dir = Math.sign(steps);
+    for (let k = 0; k < Math.abs(steps); k++) {
+      do { m += dir; } while (!scale.includes(((m % 12) + 12) % 12));
+    }
+    return m;
+  }
+
+  function barLabel(b) { return song.pickup ? b : b + 1; }
+
+  // ---- chords
+
+  const chordEdit = $("chord-edit");
+  let chordTarget = null;
+
+  function openChordEditor(bar, t, index, x, y) {
+    chordTarget = { bar, t, index };
+    const c = index !== null ? song.bars[bar].chords[index] : null;
+    chordEdit.value = c ? display(c.sym, song) : "";
+    chordEdit.hidden = false;
+    if (x === undefined) {
+      const r = view.regions.find((g) => g.type === "chordzone" && g.bar === bar);
+      x = r ? r.xAt(t) : 20;
+      y = r ? r.y : 20;
+    }
+    const svgBox = view.svg.getBoundingClientRect();
+    const wrapBox = $("score-wrap").getBoundingClientRect();
+    chordEdit.style.left = `${svgBox.left - wrapBox.left + $("score-wrap").scrollLeft + x - 6}px`;
+    chordEdit.style.top = `${svgBox.top - wrapBox.top + $("score-wrap").scrollTop + y - 4}px`;
+    chordEdit.focus();
+    chordEdit.select();
+    say("Escribe el acorde (C, Am, G7, Sol7, Rem…). Enter acepta · Tab siguiente compás · vacío borra · Esc cancela.");
+  }
+
+  function closeChordEditor(apply, next = false) {
+    if (!chordTarget) return;
+    const { bar, t, index } = chordTarget;
+    const txt = chordEdit.value.trim();
+    if (apply) {
+      if (txt && !parseChord(txt)) { say(`No reconozco el acorde "${txt}".`, true); chordEdit.select(); return; }
+      commit(() => {
+        const chords = song.bars[bar].chords;
+        if (index !== null) chords.splice(index, 1);
+        if (txt) {
+          const sym = chordName(parseChord(txt), song.key, false);
+          const at = chords.findIndex((c) => c.t === t);
+          if (at >= 0) chords.splice(at, 1);
+          chords.push({ t, sym });
+          chords.sort((a, b) => a.t - b.t);
+        }
+      });
+      if (txt) previewChord(txt);
+    }
+    chordTarget = null;
+    chordEdit.hidden = true;
+    if (next) {
+      const nb = bar + 1;
+      if (nb >= song.bars.length) song.bars.push({ chords: [], bass: null, guitar: null });
+      layout(song);
+      render();
+      const ex = song.bars[nb].chords.findIndex((c) => c.t === 0);
+      openChordEditor(nb, 0, ex >= 0 ? ex : null);
+      return;
+    }
+    $("score").focus();
+  }
+
+  function previewChord(txt) {
+    const ch = parseChord(txt);
+    if (!ch) return;
+    [0, 4, 7].forEach((i) => player.preview(60 + ((ch.root + (ch.quality.startsWith("m") && i === 4 ? 3 : i)) % 12), "chord"));
+  }
+
+  // ---------------------------------------------------------------- render
+
+  function render() {
+    const el = $("score");
+    const scroll = $("score-wrap").scrollTop;
+    view = renderSong(el, song, { width: el.clientWidth - 2, sel });
+    $("score-wrap").scrollTop = scroll;
+    updateStatus();
+  }
+
+  function updateStatus() {
+    const p = patternAt(song, currentBar(), mode());
+    const d = DURS.find((x) => x.code === dur.code);
+    $("status-right").textContent = `${song.mode === "guitar" ? "Guitarra" : "Acordeón"} · ${p.name} · compás ${barLabel(currentBar())} · octava ${octave} · ${d.name}${dur.dots ? " con puntillo" : ""}`;
+    $("oct").textContent = octave;
+    document.querySelectorAll("#durs button").forEach((b) => b.classList.toggle("on", Number(b.dataset.code) === dur.code));
+    $("btn-dot").classList.toggle("on", dur.dots > 0);
+    updateSelPanel();
+    updatePatternPanel();
+    updateBarPanel();
+  }
+
+  let sayTimer = null;
+  function say(msg, warn = false) {
+    const s = $("status");
+    s.textContent = msg;
+    s.classList.toggle("warn", warn);
+    clearTimeout(sayTimer);
+    sayTimer = setTimeout(() => { s.textContent = ""; }, 6000);
+  }
+
+  function updateSelPanel() {
+    const info = $("sel-info");
+    $("sel-lower").hidden = sel.kind !== "lower";
+    if (sel.kind === "melody") {
+      const n = song.melody[sel.index];
+      info.textContent = n
+        ? `Melodía, nota ${sel.index + 1}: ${n.midi === null ? "silencio" : noteLabel(n.midi)} (${n.dur / TPQ} tiempos de negra)${n.tie ? ", ligada" : ""}`
+        : "Melodía: escribe con el teclado; la nota entra después del cursor rojo.";
+    } else if (sel.kind === "lower") {
+      const steps = resolveSteps(song, sel.bar, stepsOf(sel.bar), mode());
+      const r = steps[sel.step];
+      const names = Object.fromEntries(KINDS[mode()].map((k) => [k.kind, k.label]));
+      let what = names[r?.kind] || "";
+      if (r?.midi !== undefined) what += ` ${noteLabel(r.midi)}`;
+      if (r?.chord) what += ` (${r.chord.type})`;
+      info.textContent = `Compás ${barLabel(sel.bar)}, paso ${sel.step + 1}: ${what}${song.bars[sel.bar][lowerKey()] ? " · editado a mano" : ""}`;
+      const k = $("kinds");
+      k.innerHTML = "";
+      for (const kd of KINDS[mode()]) {
+        const b = document.createElement("button");
+        b.innerHTML = `${kd.label}<small>${kd.key}</small>`;
+        b.classList.toggle("on", r?.kind === kd.kind);
+        b.onclick = () => setKind(kd.kind);
+        k.appendChild(b);
+      }
+    } else info.textContent = "Nada seleccionado.";
+  }
+
+  function updateBarPanel() {
+    const b = currentBar();
+    const bar = song.bars[b];
+    $("bar-title").textContent = `Compás ${barLabel(b)}`;
+    document.querySelectorAll("#bar-marks button").forEach((btn) => {
+      const m = btn.dataset.mark;
+      const on = m === "ending1" ? bar.ending === 1 : m === "ending2" ? bar.ending === 2 : !!bar[m];
+      btn.classList.toggle("on", on);
+    });
+  }
+
+  function toggleMark(m) {
+    const b = currentBar();
+    commit(() => {
+      const bar = song.bars[b];
+      if (m === "ending1" || m === "ending2") {
+        const n = m === "ending1" ? 1 : 2;
+        if (bar.ending === n) delete bar.ending; else bar.ending = n;
+        // a 1st ending normally ends with the repeat sign
+        if (n === 1 && bar.ending === 1 && !song.bars[b + 1]?.ending) bar.repeatEnd = true;
+      } else if (bar[m]) delete bar[m]; else bar[m] = true;
+    });
+    updateBarPanel();
+  }
+
+  function patternOptions(sel_, value, withInherit = false) {
+    sel_.innerHTML = "";
+    if (withInherit) sel_.add(new Option("— igual que antes —", ""));
+    const m = mode();
+    for (const [id, p] of Object.entries(PRESETS[m])) sel_.add(new Option(`${p.name} (${p.time.join("/")})`, id));
+    const customs = [...(song.customPatterns || []), ...library()].filter((p, i, a) => p.mode === m && a.findIndex((q) => q.id === p.id && q.mode === p.mode) === i);
+    if (customs.length) {
+      const g = document.createElement("optgroup");
+      g.label = "Mis patrones";
+      customs.forEach((p) => g.appendChild(new Option(`${p.name} (${p.time.join("/")})`, p.id)));
+      sel_.appendChild(g);
+    }
+    sel_.value = value || "";
+  }
+
+  function updatePatternPanel() {
+    const b = currentBar();
+    const p = patternAt(song, b, mode());
+    const ta = $("pat-text");
+    if (document.activeElement !== ta) ta.value = p.text;
+    $("pat-legend").innerHTML = mode() === "guitar"
+      ? "<b>v</b> abajo · <b>^</b> arriba · <b>X</b> chasquido · <b>B</b> bajo · <b>A</b> alterno · <b>S</b> silencio — con duración: v8 ^16 B4 X8.  «|» separa compases."
+      : "<b>B</b> bajo · <b>A</b> alterno (cruzado) · <b>T</b> contrabajo · <b>C</b> acorde · <b>S</b> silencio — con duración: B4 C8 A4. «|» separa compases.";
+    const here = $("pat-here");
+    if (document.activeElement !== here) patternOptions(here, song.bars[b]?.[patKey()] || "", true);
+    $("pat-here-label").textContent = `Desde el compás ${barLabel(b)}:`;
+    $("pat-current").textContent = `En este compás: ${p.name} (${(p.time || song.time).join("/")})`;
+  }
+
+  function syncControls() {
+    $("title").value = song.title;
+    $("composer").value = song.composer;
+    $("tempo").value = song.tempo;
+    $("time").value = song.time.join("/");
+    $("key").value = String(song.key);
+    fillPickup();
+    $("pickup").value = String(song.pickup);
+    $("latin").value = song.latin ? "1" : "0";
+    $("tab").value = song.tab;
+    $("tab-label").hidden = song.mode !== "guitar";
+    $("diag-label").hidden = song.mode !== "guitar";
+    $("diagrams").checked = song.diagrams !== false;
+    document.querySelectorAll("#mode button").forEach((b) => b.classList.toggle("on", b.dataset.mode === mode()));
+    patternOptions($("pattern"), song[patKey()]);
+    if (document.activeElement !== $("progression")) $("progression").value = formatProgression(song);
+    if (document.activeElement !== $("lyrics")) $("lyrics").value = song.lyrics || "";
+    buildPiano();
+  }
+
+  function fillPickup() {
+    const full = barTicks(song.time);
+    const sel_ = $("pickup");
+    sel_.innerHTML = "";
+    sel_.add(new Option("sin anacrusa", "0"));
+    for (const [t, name] of [[12, "1 corchea"], [24, "1 negra"], [36, "negra con puntillo"], [48, "2 negras"], [72, "3 negras"]]) {
+      if (t < full) sel_.add(new Option(name, String(t)));
+    }
+  }
+
+  function buildPiano() {
+    const el = $("piano");
+    el.innerHTML = "";
+    const whites = [0, 2, 4, 5, 7, 9, 11, 12, 14, 16];
+    const w = 100 / whites.length;
+    whites.forEach((s, i) => {
+      const k = key(s, "w");
+      k.style.left = `${i * w}%`;
+      k.style.width = `${w}%`;
+      el.appendChild(k);
+    });
+    [[1, 1], [3, 2], [6, 4], [8, 5], [10, 6], [13, 8], [15, 9]].forEach(([s, after]) => {
+      const k = key(s, "b");
+      k.style.left = `${after * w - w * 0.3}%`;
+      k.style.width = `${w * 0.6}%`;
+      el.appendChild(k);
+    });
+    function key(semi, cls) {
+      const d = document.createElement("div");
+      d.className = cls;
+      d.dataset.semi = semi;
+      const midi = (octave + 1) * 12 + semi;
+      d.innerHTML = `<span class="name">${cls === "w" ? pcName(midi % 12, song.key, song.latin) : ""}</span><b>${PIANO_LABEL[semi] || ""}</b>`;
+      d.onmousedown = (e) => { e.preventDefault(); pianoPress(semi); };
+      return d;
+    }
+  }
+
+  function flashKey(semi) {
+    const k = document.querySelector(`#piano [data-semi="${semi}"]`);
+    if (!k) return;
+    k.classList.add("down");
+    setTimeout(() => k.classList.remove("down"), 140);
+  }
+
+  function pianoPress(semi) {
+    flashKey(semi);
+    const midi = (octave + 1) * 12 + semi;
+    if (sel.kind === "lower") setLowerPitchClass(midi % 12);
+    else insertNote(midi);
+  }
+
+  // ---------------------------------------------------------------- MIDI keyboard
+
+  /**
+   * Web MIDI: each key pressed on a MIDI keyboard enters a note, exactly like the PC keys
+   * (the length comes from the number keys). With a bass note selected, it picks the bass button.
+   */
+  async function connectMidi() {
+    if (!navigator.requestMIDIAccess) { say("Este navegador no tiene Web MIDI: usa Chrome o Edge.", true); return; }
+    try {
+      const access = await navigator.requestMIDIAccess();
+      const hook = () => {
+        const names = [];
+        access.inputs.forEach((inp) => { inp.onmidimessage = onMidi; names.push(inp.name); });
+        $("btn-midi").classList.toggle("on", names.length > 0);
+        say(names.length ? `Teclado MIDI: ${names.join(", ")}. Toca para escribir notas.` : "No hay teclados MIDI conectados.", !names.length);
+      };
+      hook();
+      access.onstatechange = hook; // plugged in or out later
+    } catch (err) {
+      say(`No se pudo abrir el MIDI: ${err.message}`, true);
+    }
+  }
+
+  function onMidi(e) {
+    const [status, note, velocity] = e.data;
+    if ((status & 0xf0) !== 0x90 || velocity === 0) return; // only note-on (velocity 0 means note-off)
+    if (typing({ target: document.activeElement }) || $("help").open || chordTarget) return;
+    if (sel.kind === "lower") setLowerPitchClass(note % 12);
+    else insertNote(note);
+  }
+
+  // ---------------------------------------------------------------- keyboard
+
+  function typing(e) {
+    const t = e.target;
+    return t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT") && t !== document.body;
+  }
+
+  document.addEventListener("keydown", (e) => {
+    if ($("help").open) return;
+    if (e.target === chordEdit) {
+      if (e.key === "Enter") { e.preventDefault(); closeChordEditor(true); }
+      else if (e.key === "Tab") { e.preventDefault(); closeChordEditor(true, true); }
+      else if (e.key === "Escape") { e.preventDefault(); closeChordEditor(false); }
+      return;
+    }
+    const ctrl = e.ctrlKey || e.metaKey;
+    if (ctrl && e.code === "KeyS") { e.preventDefault(); saveFile(); return; }
+    if (typing(e)) return;
+    if (ctrl && e.code === "KeyZ") { e.preventDefault(); e.shiftKey ? redo() : undo(); return; }
+    if (ctrl && e.code === "KeyY") { e.preventDefault(); redo(); return; }
+    if (ctrl || e.altKey) return;
+
+    const lower = sel.kind === "lower";
+    if (e.code in PIANO && !e.repeat) { e.preventDefault(); pianoPress(PIANO[e.code]); return; }
+    const k = e.key;
+    // durations
+    const d = DURS.find((x) => x.key === k);
+    if (d) {
+      e.preventDefault();
+      dur = { code: d.code, dots: 0 };
+      if (lower) setLowerDur(curTicks());
+      else if (selByNav && sel.index >= 0) setNoteDur();
+      updateStatus();
+      return;
+    }
+    if (k === "." || e.code === "NumpadDecimal") {
+      e.preventDefault();
+      dur.dots = dur.dots ? 0 : 1;
+      if (lower) setLowerDur(curTicks());
+      else if (selByNav && sel.index >= 0) setNoteDur();
+      updateStatus();
+      return;
+    }
+    if (k === "0" || e.code === "Numpad0") { e.preventDefault(); if (lower) setKind("S"); else insertNote(null); return; }
+    if (e.code === "KeyZ") { octave = Math.max(1, octave - 1); buildPiano(); updateStatus(); return; }
+    if (e.code === "KeyX") { octave = Math.min(7, octave + 1); buildPiano(); updateStatus(); return; }
+    if (k === "+" || k === "=" || e.code === "NumpadAdd") { e.preventDefault(); if (!lower) toggleTie(); return; }
+    if (k === " ") { e.preventDefault(); togglePlay(); return; }
+    if (k === "?") { $("help").showModal(); return; }
+    if (k === "Escape") { if (player.playing) togglePlay(); sel = { kind: "melody", index: lastMelodyIndexBefore(currentBar()) }; render(); return; }
+    if (k === "Enter") { e.preventDefault(); const b = currentBar(); const ex = song.bars[b].chords.findIndex((c) => c.t === 0); openChordEditor(b, 0, ex >= 0 ? ex : null); return; }
+
+    if (lower) {
+      const kd = KINDS[mode()].find((x) => x.key.toLowerCase() === k.toLowerCase());
+      if (kd) { e.preventDefault(); setKind(kd.kind); return; }
+      if (e.code === "KeyR") { resetBar(sel.bar); return; }
+      if (k === "ArrowUp" || k === "ArrowDown") { e.preventDefault(); shiftLower(k === "ArrowUp" ? (e.shiftKey ? 12 : 1) : (e.shiftKey ? -12 : -1)); return; }
+      if (k === "ArrowLeft" || k === "ArrowRight") { e.preventDefault(); moveLower(k === "ArrowRight" ? 1 : -1); return; }
+      if (k === "Delete" || k === "Backspace") { e.preventDefault(); setKind("S"); return; }
+      return;
+    }
+    // melody
+    if (k === "ArrowLeft") { e.preventDefault(); sel.index = Math.max(-1, sel.index - 1); selByNav = true; render(); return; }
+    if (k === "ArrowRight") { e.preventDefault(); sel.index = Math.min(song.melody.length - 1, sel.index + 1); selByNav = true; render(); return; }
+    if (k === "Home") { sel.index = -1; render(); return; }
+    if (k === "End") { sel.index = song.melody.length - 1; render(); return; }
+    if (k === "ArrowUp" || k === "ArrowDown") { e.preventDefault(); const st = ctrl || e.shiftKey ? 12 : 1; transposeNote(k === "ArrowUp" ? st : -st); return; }
+    if (k === "Backspace") { e.preventDefault(); deleteNote(true); return; }
+    if (k === "Delete") { e.preventDefault(); deleteNote(false); return; }
+    if (e.code === "KeyR" && !lower) { resetBar(currentBar()); return; }
+  });
+
+  function moveLower(dir) {
+    let { bar, step } = sel;
+    step += dir;
+    if (step < 0) { if (bar === 0) return; bar--; step = resolveSteps(song, bar, stepsOf(bar), mode()).length - 1; }
+    else if (step >= resolveSteps(song, bar, stepsOf(bar), mode()).length) { if (bar >= song.bars.length - 1) return; bar++; step = 0; }
+    sel = { kind: "lower", bar, step };
+    render();
+    previewStep(resolveSteps(song, bar, stepsOf(bar), mode())[step]);
+  }
+
+  function lastMelodyIndexBefore(b) {
+    const end = barStarts(song)[b] + song.barLengths[b];
+    const st = noteStarts(song);
+    let idx = -1;
+    st.forEach((t, i) => { if (t < end) idx = i; });
+    return idx;
+  }
+
+  // ---------------------------------------------------------------- mouse
+
+  let drag = null;
+
+  $("score").addEventListener("mousedown", (e) => {
+    if (!view) return;
+    const box = view.svg.getBoundingClientRect();
+    const x = e.clientX - box.left;
+    const y = e.clientY - box.top;
+    const hit = (type) => view.regions.find((r) => r.type === type && x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h);
+    const chord = hit("chord");
+    if (chord) { e.preventDefault(); openChordEditor(chord.bar, song.bars[chord.bar].chords[chord.index].t, chord.index, chord.x + 6, chord.y + 4); return; }
+    const mel = hit("melody");
+    if (mel && !mel.filler) {
+      e.preventDefault();
+      sel = { kind: "melody", index: mel.index };
+      selByNav = true;
+      const n = song.melody[mel.index];
+      if (n?.midi !== null && n) player.preview(n.midi);
+      render();
+      return;
+    }
+    const low = hit("lower");
+    if (low) {
+      e.preventDefault();
+      sel = { kind: "lower", bar: low.bar, step: low.step };
+      render();
+      const r = resolveSteps(song, low.bar, stepsOf(low.bar), mode())[low.step];
+      previewStep(r);
+      if (mode() === "accordion" && r && ["B", "A", "T"].includes(r.kind)) drag = { y: e.clientY, midi: r.midi, bar: low.bar, step: low.step, moved: 0, pushed: false };
+      return;
+    }
+    const zone = hit("chordzone");
+    if (zone) {
+      e.preventDefault();
+      const len = song.barLengths[zone.bar];
+      const bt = beatTicks(song.time);
+      let best = 0;
+      for (let t = 0; t < len; t += bt) if (Math.abs(zone.xAt(t) - x) < Math.abs(zone.xAt(best) - x)) best = t;
+      const ex = song.bars[zone.bar].chords.findIndex((c) => c.t === best);
+      openChordEditor(zone.bar, best, ex >= 0 ? ex : null);
+      return;
+    }
+    const bar = hit("bar") || hit("melody");
+    if (bar) {
+      sel = { kind: "melody", index: lastMelodyIndexBefore(bar.bar) };
+      selByNav = false;
+      render();
+    }
+  });
+
+  window.addEventListener("mousemove", (e) => {
+    if (!drag) return;
+    const steps = Math.round((drag.y - e.clientY) / 5); // one staff step = half a line space = 5 px
+    if (steps === drag.moved) return;
+    const midi = diatonicShift(drag.midi, steps);
+    if (!drag.pushed) { history.push(song); drag.pushed = true; }
+    const s = stepsOf(drag.bar).map((x) => ({ ...x }));
+    s[drag.step].midi = Math.max(28, Math.min(64, steps === 0 ? drag.midi : midi));
+    song.bars[drag.bar][lowerKey()] = s;
+    drag.moved = steps;
+    render();
+    player.preview(s[drag.step].midi, "bass");
+  });
+
+  window.addEventListener("mouseup", () => {
+    if (drag?.pushed) { save(); updateSelPanel(); }
+    drag = null;
+  });
+
+  // ---------------------------------------------------------------- controls
+
+  function undo() {
+    const s = history.undo(song);
+    if (s) { song = s; clampSel(); save(); render(); syncControls(); }
+  }
+  function redo() {
+    const s = history.redo(song);
+    if (s) { song = s; clampSel(); save(); render(); syncControls(); }
+  }
+  function clampSel() {
+    if (sel.kind === "melody") sel.index = Math.min(sel.index, song.melody.length - 1);
+    if (sel.kind === "lower" && sel.bar >= song.bars.length) sel = { kind: "melody", index: song.melody.length - 1 };
+  }
+
+  function togglePlay() {
+    if (player.playing) { player.stop(); $("btn-play").textContent = "▶ Tocar"; hidePlayhead(); return; }
+    const cb = currentBar();
+    player.onTick = (ev) => showPlayhead(ev);
+    // from the first full bar means from the very start (the pickup included)
+    player.play(song, cb === (song.pickup ? 1 : 0) ? 0 : cb, () => { $("btn-play").textContent = "▶ Tocar"; hidePlayhead(); });
+    $("btn-play").textContent = "■ Parar";
+  }
+
+  const playhead = document.createElement("div");
+  playhead.style.cssText = "position:absolute;pointer-events:none;border-radius:4px;background:rgba(29,123,216,.18);border:1px solid rgba(29,123,216,.5);display:none;z-index:3";
+  $("score-wrap").appendChild(playhead);
+  function showPlayhead(ev) {
+    if (ev.part !== "melody" || !view) return;
+    const r = view.regions.find((g) => g.type === "melody" && g.index === ev.ref.index);
+    if (!r) return;
+    const svgBox = view.svg.getBoundingClientRect();
+    const wrap = $("score-wrap");
+    const wrapBox = wrap.getBoundingClientRect();
+    Object.assign(playhead.style, {
+      display: "block",
+      left: `${svgBox.left - wrapBox.left + wrap.scrollLeft + r.x}px`, top: `${svgBox.top - wrapBox.top + wrap.scrollTop + r.y}px`,
+      width: `${r.w}px`, height: `${r.h}px`,
+    });
+  }
+  function hidePlayhead() { playhead.style.display = "none"; }
+
+  function bind() {
+    for (let f = -7; f <= 7; f++) {
+      const major = KEY_NAMES[f];
+      const minor = pcName(((f * 7) % 12 + 12 + 9) % 12, f, false);
+      $("key").add(new Option(`${major} / ${minor}m${f ? ` (${Math.abs(f)}${f > 0 ? "♯" : "♭"})` : ""}`, String(f)));
+    }
+    DURS.forEach((d) => {
+      const b = document.createElement("button");
+      b.dataset.code = d.code;
+      b.title = `${d.name} (${d.key})`;
+      b.innerHTML = `<b>${d.glyph}</b><small>${d.key}</small>`;
+      b.onclick = () => {
+        dur = { code: d.code, dots: 0 };
+        if (sel.kind === "lower") setLowerDur(curTicks());
+        else if (selByNav && sel.index >= 0) setNoteDur();
+        updateStatus();
+      };
+      $("durs").appendChild(b);
+    });
+    $("btn-dot").onclick = () => { dur.dots = dur.dots ? 0 : 1; if (selByNav && sel.kind === "melody" && sel.index >= 0) setNoteDur(); updateStatus(); };
+    $("btn-rest").onclick = () => insertNote(null);
+    $("btn-tie").onclick = () => toggleTie();
+    $("oct-down").onclick = () => { octave = Math.max(1, octave - 1); buildPiano(); updateStatus(); };
+    $("oct-up").onclick = () => { octave = Math.min(7, octave + 1); buildPiano(); updateStatus(); };
+    document.querySelectorAll("#bar-marks button").forEach((btn) => (btn.onclick = () => toggleMark(btn.dataset.mark)));
+    $("btn-reset-bar").onclick = () => sel.kind === "lower" && resetBar(sel.bar);
+
+    $("title").oninput = () => { song.title = $("title").value; save(); render(); };
+    $("composer").oninput = () => { song.composer = $("composer").value; save(); render(); };
+    $("tempo").onchange = () => commit(() => { song.tempo = Math.max(30, Math.min(300, parseInt($("tempo").value, 10) || 100)); });
+    $("time").onchange = () => {
+      const t = $("time").value.split("/").map(Number);
+      const edited = song.bars.some((b) => b.bass || b.guitar);
+      if (edited && !confirm("Cambiar el compás borra los cambios hechos a mano en el acompañamiento. ¿Seguir?")) { syncControls(); return; }
+      commit(() => {
+        const oldBeat = beatTicks(song.time);
+        song.time = t;
+        song.bars.forEach((b) => { b.bass = null; b.guitar = null; });
+        if (song.pickup >= barTicks(t)) song.pickup = 0;
+        // chords keep their beat number (beat 2 stays beat 2); those past the new bar end are dropped
+        const newBeat = beatTicks(t);
+        song.bars.forEach((b) => {
+          b.chords = b.chords.map((c) => ({ ...c, t: Math.round(c.t / oldBeat) * newBeat })).filter((c) => c.t < barTicks(t));
+        });
+      });
+    };
+    $("key").onchange = () => commit(() => { song.key = parseInt($("key").value, 10); });
+    $("pickup").onchange = () => commit(() => {
+      const before = song.pickup;
+      song.pickup = parseInt($("pickup").value, 10);
+      // the pickup is a bar of its own: add or remove it at the front so the chords stay on their bars
+      if (!before && song.pickup) song.bars.unshift({ chords: [], bass: null, guitar: null });
+      if (before && !song.pickup) song.bars.shift();
+    });
+    $("latin").onchange = () => commit(() => { song.latin = $("latin").value === "1"; });
+    $("tab").onchange = () => commit(() => { song.tab = $("tab").value; });
+    $("diagrams").onchange = () => commit(() => { song.diagrams = $("diagrams").checked; });
+    document.querySelectorAll("#mode button").forEach((b) => (b.onclick = () => {
+      commit(() => { song.mode = b.dataset.mode; });
+      if (sel.kind === "lower") sel = { kind: "melody", index: song.melody.length - 1 };
+      render();
+      checkPatternTime(patternAt(song, currentBar(), mode()));
+    }));
+    $("pattern").onchange = () => choosePattern($("pattern").value, null);
+    $("pat-here").onchange = () => {
+      const b = currentBar();
+      choosePattern($("pat-here").value, b);
+    };
+    $("btn-prog").onclick = applyProgressionText;
+    // lyrics redraw as you type; one undo point per editing session of the field
+    $("lyrics").addEventListener("focus", () => history.push(song));
+    $("lyrics").addEventListener("input", () => { song.lyrics = $("lyrics").value; save(); render(); lyricsCount(); });
+    $("lyrics").addEventListener("focus", lyricsCount);
+    $("lyrics").addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === "Escape") { e.preventDefault(); $("lyrics").blur(); } });
+    $("progression").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); applyProgressionText(); $("progression").blur(); } });
+
+    $("pat-text").addEventListener("input", () => {
+      try { parsePattern($("pat-text").value, mode()); $("pat-err").textContent = ""; } catch (err) { $("pat-err").textContent = err.message; }
+    });
+    $("btn-pat-try").onclick = () => savePattern(false);
+    $("btn-pat-save").onclick = () => savePattern(true);
+
+    $("btn-new").onclick = () => {
+      if (!confirm("¿Empezar una canción nueva? (la actual se pierde si no la guardaste)")) return;
+      history.push(song);
+      song = newSong();
+      sel = { kind: "melody", index: -1 };
+      save(); render(); syncControls();
+    };
+    $("btn-open").onclick = () => $("file-input").click();
+    $("file-input").onchange = openFile;
+    $("btn-save").onclick = saveFile;
+    $("btn-export").onclick = (e) => { e.stopPropagation(); $("export-menu").hidden = !$("export-menu").hidden; };
+    document.addEventListener("click", () => ($("export-menu").hidden = true));
+    document.querySelectorAll("[data-export]").forEach((b) => (b.onclick = () => exportAs(b.dataset.export)));
+    $("btn-undo").onclick = undo;
+    $("btn-redo").onclick = redo;
+    $("btn-play").onclick = togglePlay;
+    $("btn-help").onclick = () => $("help").showModal();
+    $("btn-midi").onclick = connectMidi;
+    // buttons should not keep the keyboard focus, or Space would press them again
+    document.querySelectorAll("button").forEach((b) => b.addEventListener("mouseup", () => b.blur()));
+    window.addEventListener("resize", () => { clearTimeout(window._rz); window._rz = setTimeout(render, 120); });
+  }
+
+  /** Say how many syllables there are for how many sung notes, so a missing hyphen shows at once. */
+  function lyricsCount() {
+    const syl = syllables(song.lyrics).length;
+    const sung = song.melody.filter((n, i) => n.midi !== null && !(i > 0 && song.melody[i - 1].tie && song.melody[i - 1].midi === n.midi)).length;
+    if (!syl) return;
+    if (syl === sung) say(`${syl} sílabas para ${sung} notas.`);
+    else if (syl > sung) say(`${syl} sílabas para ${sung} notas: sobran ${syl - sung} (quedan sin nota).`, true);
+    else say(`${syl} sílabas para ${sung} notas: faltan ${sung - syl}.`);
+  }
+
+  function applyProgressionText() {
+    const txt = $("progression").value;
+    let errors = [];
+    commit(() => { errors = applyProgression(song, txt); });
+    if (errors.length) say(`No entiendo: ${errors.join(", ")}`, true);
+    else say("Acordes aplicados: el acompañamiento se rellenó solo.");
+  }
+
+  function choosePattern(id, bar) {
+    const m = mode();
+    let p = findPattern(song, id, m);
+    // a pattern from the library is copied into the song, so the file carries it
+    const lib = library().find((x) => x.id === id && x.mode === m);
+    commit(() => {
+      if (lib && !(song.customPatterns || []).some((x) => x.id === id && x.mode === m)) song.customPatterns = [...(song.customPatterns || []), lib];
+      if (bar === null || bar === undefined) song[patKey()] = id;
+      else if (id) song.bars[bar][patKey()] = id;
+      else delete song.bars[bar][patKey()];
+    });
+    if (id) { p = findPattern(song, id, m); checkPatternTime(p); }
+  }
+
+  function checkPatternTime(p) {
+    if (!p?.time) return;
+    if (p.time.join("/") === song.time.join("/")) return;
+    const empty = !song.melody.length && !song.bars.some((b) => b.bass || b.guitar);
+    if (empty) {
+      commit(() => { song.time = p.time.slice(); });
+      say(`El patrón ${p.name} es en ${p.time.join("/")}: la canción pasa a ${p.time.join("/")}.`);
+    } else say(`Ojo: ${p.name} está escrito en ${p.time.join("/")} y la canción en ${song.time.join("/")}; se repite o se corta para llenar el compás.`, true);
+  }
+
+  /** Replace the pattern in force at bar b: that of its section if it is in one, else the song's. */
+  function setPatternInForce(b, id) {
+    for (let i = b; i >= 0; i--) {
+      if (song.bars[i][patKey()]) { song.bars[i][patKey()] = id; return; }
+    }
+    song[patKey()] = id;
+  }
+
+  function slug(s) {
+    return s.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "patron";
+  }
+
+  function savePattern(asNew) {
+    const text = $("pat-text").value.trim();
+    try { parsePattern(text, mode()); } catch (err) { $("pat-err").textContent = err.message; return; }
+    const m = mode();
+    const b = currentBar();
+    if (!asNew) {
+      // try it: a temporary pattern on the song, replaced each time
+      const id = "prueba";
+      commit(() => {
+        song.customPatterns = (song.customPatterns || []).filter((p) => !(p.id === id && p.mode === m));
+        song.customPatterns.push({ id, name: "Prueba", mode: m, time: song.time.slice(), text });
+        setPatternInForce(b, id);
+      });
+      say("Patrón de prueba aplicado. Si te gusta, ponle nombre y «Guardar como nuevo».");
+      return;
+    }
+    const name = $("pat-name").value.trim();
+    if (!name) { $("pat-err").textContent = "Ponle un nombre al patrón."; $("pat-name").focus(); return; }
+    const id = slug(name);
+    const pat = { id, name, mode: m, time: song.time.slice(), text };
+    saveLibrary([...library().filter((p) => !(p.id === id && p.mode === m)), pat]);
+    commit(() => {
+      song.customPatterns = [...(song.customPatterns || []).filter((p) => !(p.id === id && p.mode === m) && p.id !== "prueba"), pat];
+      setPatternInForce(b, id);
+      song.bars.forEach((x) => { if (x[patKey()] === "prueba") x[patKey()] = id; });
+      if (song[patKey()] === "prueba") song[patKey()] = id;
+    });
+    $("pat-name").value = "";
+    $("pat-err").textContent = "";
+    say(`Patrón «${name}» guardado: queda en tu lista para otras canciones.`);
+  }
+
+  // ---------------------------------------------------------------- files
+
+  function download(name, text, type) {
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([text], { type }));
+    a.download = name;
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+  }
+
+  function baseName() { return slug(song.title || "cancion"); }
+
+  function saveFile() {
+    download(`${baseName()}.rasgueo.json`, serialize(song), "application/json");
+    say("Canción guardada (archivo .rasgueo.json en Descargas).");
+  }
+
+  function exportAs(kind) {
+    $("export-menu").hidden = true;
+    if (kind === "musicxml") { download(`${baseName()}.musicxml`, toMusicXml(song), "application/vnd.recordare.musicxml+xml"); say("MusicXML exportado: ábrelo en MuseScore, Finale, Sibelius o Dorico."); }
+    if (kind === "lilypond") { download(`${baseName()}.ly`, toLilyPond(song), "text/x-lilypond"); say("LilyPond exportado: «lilypond archivo.ly» crea un PDF."); }
+    if (kind === "pdf") printPdf();
+  }
+
+  function printPdf() {
+    // redraw at page width, without selection marks, then use the browser's "Save as PDF"
+    const keep = sel;
+    sel = {};
+    const el = $("score");
+    view = renderSong(el, song, { width: 720, sel });
+    const done = () => { sel = keep; render(); window.removeEventListener("afterprint", done); };
+    window.addEventListener("afterprint", done);
+    setTimeout(() => window.print(), 50);
+    say("En el diálogo de impresión elige «Guardar como PDF».");
+  }
+
+  async function openFile() {
+    const f = $("file-input").files[0];
+    $("file-input").value = "";
+    if (!f) return;
+    try {
+      let s;
+      const name = f.name.toLowerCase();
+      const text = name.endsWith(".mxl") ? "" : await f.text();
+      if (name.endsWith(".mxl")) s = fromMusicXml(await mxlToXml(await f.arrayBuffer()));
+      else if (name.endsWith(".ly")) s = fromLilyPond(text);
+      else if (name.endsWith(".musicxml") || name.endsWith(".xml") || text.trimStart().startsWith("<")) s = fromMusicXml(text);
+      else s = deserialize(text);
+      history.push(song);
+      song = s;
+      sel = { kind: "melody", index: song.melody.length - 1 };
+      save(); render(); syncControls();
+      say(`Abierto: ${f.name} (${song.melody.length} notas, ${song.bars.filter((b) => b.chords.length).length} compases con acordes).`);
+    } catch (err) {
+      say(`No pude abrir ${f.name}: ${err.message}`, true);
+    }
+  }
+
+  // ---------------------------------------------------------------- start
+
+  bind();
+  syncControls();
+  render();
+  say("Escribe la melodía con el teclado (A S D F G H J K = Do Re Mi…), los acordes arriba, y el acompañamiento sale solo. «?» muestra la ayuda.");
+  window.rasgueo = { get song() { return song; }, render, get view() { return view; }, get sel() { return sel; } }; // for tests and the console
+})(globalThis.Rasgueo = globalThis.Rasgueo || {});

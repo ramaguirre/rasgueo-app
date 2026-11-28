@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>rasgueo</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 32 32%22%3E%3Crect width=%2232%22 height=%2232%22 rx=%227%22 fill=%22%23b5452b%22/%3E%3Ctext x=%2216%22 y=%2224%22 font-size=%2222%22 text-anchor=%22middle%22 fill=%22white%22 font-family=%22Georgia%22%3Er%3C/text%3E%3C/svg%3E">
+  <link rel="stylesheet" href="style.css">
+  <script src="vendor/vexflow-4.2.5.js"></script>
+  <!-- plain scripts, in dependency order, so the page also works when opened as a file -->
+  <script src="js/theory.js"></script>
+  <script src="js/patterns.js"></script>
+  <script src="js/model.js"></script>
+  <script src="js/xml.js"></script>
+  <script src="js/zip.js"></script>
+  <script src="js/audio.js"></script>
+  <script src="js/musicxml.js"></script>
+  <script src="js/lilypond.js"></script>
+  <script src="js/render.js"></script>
+</head>
+<body>
+  <header class="bar top">
+    <span class="logo">rasgueo</span>
+    <button id="btn-new" title="Canción nueva">Nueva</button>
+    <button id="btn-open" title="Abrir .json, MusicXML (.musicxml, .mxl) o LilyPond">Abrir…</button>
+    <button id="btn-save" title="Guardar la canción (Ctrl+S)">Guardar</button>
+    <span class="menu">
+      <button id="btn-export">Exportar ▾</button>
+      <span class="menu-items" id="export-menu" hidden>
+        <button data-export="musicxml">MusicXML (.musicxml)</button>
+        <button data-export="lilypond">LilyPond (.ly)</button>
+        <button data-export="pdf">PDF (imprimir)</button>
+      </span>
+    </span>
+    <input type="file" id="file-input" accept=".json,.rasgueo,.musicxml,.mxl,.xml,.ly" hidden>
+    <span class="sep"></span>
+    <button id="btn-undo" title="Deshacer (Ctrl+Z)">↶</button>
+    <button id="btn-redo" title="Rehacer (Ctrl+Y)">↷</button>
+    <span class="sep"></span>
+    <button id="btn-play" class="play" title="Reproducir / detener (Espacio)">▶ Tocar</button>
+    <label>Tempo <input id="tempo" type="number" min="30" max="300" step="1"> ♩/min</label>
+    <span class="sep"></span>
+    <button id="btn-midi" title="Usar un teclado MIDI conectado al computador">🎹 MIDI</button>
+    <span class="grow"></span>
+    <button id="btn-help" title="Atajos de teclado (?)">? Ayuda</button>
+  </header>
+
+  <section class="bar song">
+    <label>Título <input id="title" type="text"></label>
+    <label>Autor <input id="composer" type="text"></label>
+    <label>Compás <select id="time">
+      <option value="2/4">2/4</option><option value="3/4">3/4</option><option value="4/4">4/4</option>
+      <option value="6/8">6/8</option><option value="12/8">12/8</option>
+    </select></label>
+    <label>Tonalidad <select id="key"></select></label>
+    <label>Anacrusa <select id="pickup"></select></label>
+    <span class="seg" id="mode">
+      <button data-mode="accordion">Acordeón</button><button data-mode="guitar">Guitarra</button>
+    </span>
+    <label>Patrón <select id="pattern"></select></label>
+    <label id="tab-label">Tablatura <select id="tab">
+      <option value="accomp">del rasgueo</option><option value="melody">de la melodía</option><option value="none">sin tablatura</option>
+    </select></label>
+    <label id="diag-label"><input type="checkbox" id="diagrams"> Diagramas</label>
+    <label>Nombres <select id="latin"><option value="0">C D E</option><option value="1">Do Re Mi</option></select></label>
+  </section>
+
+  <section class="bar prog">
+    <label for="progression">Acordes</label>
+    <input id="progression" type="text" spellcheck="false" placeholder="| C | G7 | C | F G7 |   (o | Do | Sol7 | Do | Fa Sol7 |)">
+    <button id="btn-prog">Aplicar</button>
+    <span class="hint">«|» separa compases · varios acordes reparten los tiempos · «%» repite · «-» sigue el anterior</span>
+  </section>
+
+  <section class="bar prog">
+    <label for="lyrics">Letra</label>
+    <input id="lyrics" type="text" spellcheck="false" placeholder="Ca-mi-nan-te no hay ca-mi-no">
+    <span class="hint">sílabas con guión · una sílaba por nota, en orden · «_» deja una nota sin sílaba</span>
+  </section>
+
+  <main>
+    <div id="score-wrap"><div id="score"></div><input id="chord-edit" type="text" spellcheck="false" hidden></div>
+    <aside>
+      <div class="panel" id="panel-input">
+        <h3>Entrada de notas</h3>
+        <div class="durs" id="durs"></div>
+        <div class="row">
+          <button id="btn-dot" title="Puntillo (.)">puntillo ·</button>
+          <button id="btn-rest" title="Silencio (0)">silencio 0</button>
+          <button id="btn-tie" title="Ligar con la siguiente (+)">ligadura +</button>
+        </div>
+        <div class="piano" id="piano"></div>
+        <div class="row small">Octava <button id="oct-down" title="Z">Z −</button> <b id="oct">4</b> <button id="oct-up" title="X">X +</button></div>
+      </div>
+      <div class="panel" id="panel-sel">
+        <h3>Selección</h3>
+        <div id="sel-info" class="small">Nada seleccionado.</div>
+        <div id="sel-lower" hidden>
+          <div class="kinds" id="kinds"></div>
+          <div class="row"><button id="btn-reset-bar" title="R">Volver al patrón (R)</button></div>
+        </div>
+      </div>
+      <div class="panel" id="panel-bar">
+        <h3 id="bar-title">Compás</h3>
+        <div class="kinds" id="bar-marks">
+          <button data-mark="repeatStart" title="Empieza una repetición en este compás">𝄆 inicio<small>repetición</small></button>
+          <button data-mark="repeatEnd" title="Vuelve atrás al final de este compás">fin 𝄇<small>repetición</small></button>
+          <button data-mark="ending1" title="Primera casilla: se toca la primera vez">1.<small>1ª casilla</small></button>
+          <button data-mark="ending2" title="Segunda casilla: se toca al repetir">2.<small>2ª casilla</small></button>
+        </div>
+      </div>
+      <div class="panel" id="panel-pattern">
+        <h3>Patrón</h3>
+        <div class="small" id="pat-current"></div>
+        <div class="row"><span class="small" id="pat-here-label">Desde este compás:</span> <select id="pat-here"></select></div>
+        <div class="row small">Escribe o cambia un patrón:</div>
+        <textarea id="pat-text" rows="2" spellcheck="false"></textarea>
+        <div class="small" id="pat-legend"></div>
+        <div class="row"><button id="btn-pat-try" title="Aplicar este texto desde el compás seleccionado">Probar</button></div>
+        <div class="row"><input id="pat-name" type="text" placeholder="Nombre del patrón nuevo"> <button id="btn-pat-save">Guardar</button></div>
+        <div class="small err" id="pat-err"></div>
+      </div>
+    </aside>
+  </main>
+
+  <footer class="bar status"><span id="status"></span><span class="grow"></span><span id="status-right"></span></footer>
+
+  <dialog id="help">
+    <h2>Teclado</h2>
+    <div class="cols">
+      <div>
+        <h4>Notas (como un piano)</h4>
+        <p><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd><kbd>F</kbd><kbd>G</kbd><kbd>H</kbd><kbd>J</kbd><kbd>K</kbd> teclas blancas (Do Re Mi Fa Sol La Si Do)<br>
+        <kbd>W</kbd><kbd>E</kbd> <kbd>T</kbd><kbd>Y</kbd><kbd>U</kbd> teclas negras · <kbd>O</kbd><kbd>L</kbd><kbd>P</kbd><kbd>Ñ</kbd>/<kbd>;</kbd> siguen arriba<br>
+        <kbd>Z</kbd> / <kbd>X</kbd> octava abajo / arriba<br>
+        Con un teclado MIDI: botón 🎹 MIDI y toca; la duración se elige con los números.</p>
+        <h4>Duración (antes de la nota)</h4>
+        <p><kbd>1</kbd> redonda · <kbd>2</kbd> blanca · <kbd>4</kbd> negra · <kbd>8</kbd> corchea · <kbd>6</kbd> semicorchea · <kbd>.</kbd> puntillo<br>
+        Con una nota seleccionada a mano, la duración cambia esa nota.</p>
+        <p><kbd>0</kbd> silencio · <kbd>+</kbd> ligadura · <kbd>←</kbd><kbd>→</kbd> moverse · <kbd>↑</kbd><kbd>↓</kbd> semitono (<kbd>Ctrl</kbd>: octava) · <kbd>⌫</kbd> borrar</p>
+      </div>
+      <div>
+        <h4>Acordes</h4>
+        <p>Escribe la progresión arriba, o <kbd>Enter</kbd> para el acorde del compás actual (clic sobre el pentagrama también). <kbd>Tab</kbd> pasa al compás siguiente.</p>
+        <h4>Acompañamiento (clic en una nota de abajo)</h4>
+        <p>Acordeón: <kbd>B</kbd> bajo · <kbd>N</kbd> alterno (bajo cruzado) · <kbd>M</kbd> contrabajo · <kbd>C</kbd> acorde · <kbd>0</kbd> silencio<br>
+        Guitarra: <kbd>B</kbd> bajo · <kbd>N</kbd> alterno · <kbd>C</kbd> ↓ · <kbd>V</kbd> ↑ · <kbd>M</kbd> chasquido · <kbd>0</kbd> silencio<br>
+        <kbd>↑</kbd><kbd>↓</kbd> o arrastrar: mueve el bajo · una tecla de piano elige el botón de bajo · duración: <kbd>4</kbd> <kbd>8</kbd>… · <kbd>R</kbd> volver al patrón · <kbd>Esc</kbd> volver a la melodía</p>
+        <h4>General</h4>
+        <p><kbd>Espacio</kbd> tocar / parar (desde el compás seleccionado) · <kbd>Ctrl</kbd>+<kbd>Z</kbd> / <kbd>Y</kbd> deshacer / rehacer · <kbd>Ctrl</kbd>+<kbd>S</kbd> guardar</p>
+      </div>
+    </div>
+    <form method="dialog"><button>Cerrar</button></form>
+  </dialog>
+  <script src="js/main.js"></script>
+</body>
+</html>

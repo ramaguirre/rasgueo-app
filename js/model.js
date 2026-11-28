@@ -1,0 +1,319 @@
+// The song: what is saved, plus the derived layout (bar lengths, melody split into bars).
+//
+// The melody is one flat list of notes for the whole song, so inserting or deleting a note
+// reflows everything after it, like typing text. Bars are computed from it, and notes that
+// cross a barline are drawn as tied pieces. Chords, patterns and hand edits of the
+// accompaniment live per bar.
+
+(function (R) {
+  "use strict";
+
+  const { splitTicks, parseChord, chordName } = R.theory;
+  const { barTicks, beatTicks } = R.patterns;
+
+  const MIN_BARS = 8;
+
+  function newSong() {
+    return layout({
+      version: 1,
+      title: "Sin título",
+      composer: "",
+      tempo: 100,
+      time: [3, 4],
+      key: 0,
+      pickup: 0,
+      mode: "accordion",
+      pattern: "vals",
+      guitarPattern: "vals",
+      latin: false,
+      diagrams: true, // chord diagrams above the guitar part
+      tab: "accomp", // guitar tablature: "accomp" (the strumming), "melody", or "none"
+      melody: [],
+      lyrics: "",
+      bars: [],
+      customPatterns: [],
+    });
+  }
+
+  /** What is written to disk: the song without derived fields. */
+  function serialize(song) {
+    const { barLengths, ...rest } = song; // eslint-disable-line no-unused-vars
+    return JSON.stringify(rest, null, 1);
+  }
+
+  function deserialize(text) {
+    const s = JSON.parse(text);
+    const base = newSong();
+    return layout({ ...base, ...s, bars: s.bars || [], melody: s.melody || [] });
+  }
+
+  function melodyTicks(song) {
+    return song.melody.reduce((a, n) => a + n.dur, 0);
+  }
+
+  /**
+   * Recompute bar lengths and make sure there are enough bars for the melody and chords
+   * (plus MIN_BARS). Changes the song in place and returns it.
+   */
+  function layout(song) {
+    const full = barTicks(song.time);
+    const pickup = song.pickup > 0 && song.pickup < full ? song.pickup : 0;
+    song.pickup = pickup;
+    const need = melodyTicks(song);
+    const used = (b) => (b.chords || []).length || b.bass || b.guitar || b.pattern || b.guitarPattern || b.repeatStart || b.repeatEnd || b.ending;
+    const lastUsed = song.bars.reduce((a, b, i) => (used(b) ? i : a), -1);
+    const lengths = [];
+    let total = 0;
+    const add = () => { const len = lengths.length === 0 && pickup ? pickup : full; lengths.push(len); total += len; };
+    while (total < need) add();
+    if (need > 0 && total === need) add(); // a free bar after the melody, so there is always room to type
+    while (lengths.length < Math.max(MIN_BARS, lastUsed + 1)) add();
+    while (song.bars.length < lengths.length) song.bars.push({ chords: [], bass: null, guitar: null });
+    song.bars.length = lengths.length;
+    for (const b of song.bars) { b.chords = b.chords || []; b.bass = b.bass || null; b.guitar = b.guitar || null; }
+    song.barLengths = lengths;
+    return song;
+  }
+
+  /** Start tick of each bar. */
+  function barStarts(song) {
+    const out = [];
+    let t = 0;
+    for (const len of song.barLengths) { out.push(t); t += len; }
+    return out;
+  }
+
+  /** Bar index containing absolute tick t. */
+  function barAt(song, t) {
+    const starts = barStarts(song);
+    for (let i = starts.length - 1; i >= 0; i--) if (t >= starts[i]) return i;
+    return 0;
+  }
+
+  /** Start tick of each melody note. */
+  function noteStarts(song) {
+    const out = [];
+    let t = 0;
+    for (const n of song.melody) { out.push(t); t += n.dur; }
+    return out;
+  }
+
+  /**
+   * The melody cut into bars: for each bar a list of pieces
+   * {index, midi, ticks, vf, dots, t (in bar), tie (tied to the next piece), rest}.
+   * Rests fill each bar to its length.
+   */
+  function melodyBars(song) {
+    const bars = song.barLengths.map(() => []);
+    const starts = barStarts(song);
+    let t = 0;
+    song.melody.forEach((note, index) => {
+      let left = note.dur;
+      let pos = t;
+      while (left > 0) {
+        const b = barAt(song, pos);
+        const inBar = pos - starts[b];
+        const room = song.barLengths[b] - inBar;
+        const chunk = Math.min(left, room);
+        const parts = splitTicks(chunk);
+        let p = inBar;
+        parts.forEach((d, k) => {
+          const last = left - chunk === 0 && k === parts.length - 1;
+          bars[b].push({
+            index, midi: note.midi, rest: note.midi === null, ticks: d.ticks, vf: d.vf, dots: d.dots, t: p,
+            tie: note.midi !== null && (!last || !!note.tie),
+            first: pos === t && k === 0,
+          });
+          p += d.ticks;
+        });
+        left -= chunk;
+        pos += chunk;
+        if (b === song.barLengths.length - 1 && left > 0) break; // should not happen after layout()
+      }
+      t += note.dur;
+    });
+    // fill each bar with rests
+    bars.forEach((pieces, b) => {
+      const used = pieces.reduce((a, p) => a + p.ticks, 0);
+      const len = song.barLengths[b];
+      if (used < len) {
+        let p = used;
+        for (const d of splitTicks(len - used)) {
+          pieces.push({ index: null, midi: null, rest: true, filler: true, ticks: d.ticks, vf: d.vf, dots: d.dots, t: p });
+          p += d.ticks;
+        }
+      }
+    });
+    return bars;
+  }
+
+  // ---------------------------------------------------------------- chord progression text
+
+  /**
+   * Parse "| C | G7 | C C7 | F G7 |" into per-bar chord lists. In a bar, n chords share the
+   * beats evenly. "%" repeats the previous bar, "-" means no new chord on that beat.
+   * Latin names work too: "| Do | Sol7 | Lam |".
+   */
+  function parseProgression(text, song) {
+    const segs = text.split("|").map((s) => s.trim());
+    if (segs.length && segs[0] === "") segs.shift();
+    if (segs.length && segs[segs.length - 1] === "") segs.pop();
+    const out = [];
+    const errors = [];
+    const offset = song.pickup > 0 ? 1 : 0;
+    segs.forEach((seg, i) => {
+      const b = i + offset;
+      const len = song.barLengths[b] ?? barTicks(song.time);
+      if (seg === "%") { out.push((out[out.length - 1] || []).map((c) => ({ ...c }))); return; }
+      const toks = seg ? seg.split(/\s+/) : [];
+      const chords = [];
+      const beats = Math.round(len / beatTicks(song.time));
+      toks.forEach((tok, k) => {
+        if (tok === "-" || tok === ".") return;
+        const ch = parseChord(tok);
+        if (!ch) { errors.push(`compás ${i + 1}: "${tok}"`); return; }
+        const t = toks.length <= beats
+          ? Math.floor((k * beats) / toks.length) * beatTicks(song.time)
+          : Math.round((k * len) / toks.length);
+        chords.push({ t, sym: chordName(ch, song.key, false) });
+      });
+      out.push(chords);
+    });
+    return { bars: out, errors, offset };
+  }
+
+  function applyProgression(song, text) {
+    const { bars, errors, offset } = parseProgression(text, song);
+    if (errors.length) return errors;
+    song.bars.forEach((b, i) => { if (i >= offset) b.chords = bars[i - offset] || []; });
+    for (let i = song.bars.length; i < bars.length + offset; i++) {
+      song.bars.push({ chords: bars[i - offset], bass: null, guitar: null });
+    }
+    layout(song);
+    return [];
+  }
+
+  function formatProgression(song) {
+    const offset = song.pickup > 0 ? 1 : 0;
+    let last = -1;
+    song.bars.forEach((b, i) => { if (b.chords.length) last = i; });
+    const parts = [];
+    for (let i = offset; i <= last; i++) {
+      const b = song.bars[i];
+      const beats = Math.round(song.barLengths[i] / beatTicks(song.time));
+      const chords = b.chords;
+      if (!chords.length) { parts.push("-"); continue; }
+      // write chords on their beats, with "-" for beats without a change, but only when needed
+      const evenly = chords.every((c, k) => c.t === Math.floor((k * beats) / chords.length) * beatTicks(song.time));
+      if (evenly) parts.push(chords.map((c) => display(c.sym, song)).join(" "));
+      else {
+        const cells = Array(beats).fill("-");
+        chords.forEach((c) => { cells[Math.min(beats - 1, Math.round(c.t / beatTicks(song.time)))] = display(c.sym, song); });
+        parts.push(cells.join(" "));
+      }
+    }
+    return parts.length ? "| " + parts.join(" | ") + " |" : "";
+  }
+
+  function display(sym, song) {
+    const ch = parseChord(sym);
+    return ch ? chordName(ch, song.key, song.latin) : sym;
+  }
+
+  // ---------------------------------------------------------------- undo
+
+  class History {
+    constructor(limit = 300) { this.past = []; this.future = []; this.limit = limit; }
+    push(song) {
+      this.past.push(serialize(song));
+      if (this.past.length > this.limit) this.past.shift();
+      this.future = [];
+    }
+    undo(song) {
+      if (!this.past.length) return null;
+      this.future.push(serialize(song));
+      return deserialize(this.past.pop());
+    }
+    redo(song) {
+      if (!this.future.length) return null;
+      this.past.push(serialize(song));
+      return deserialize(this.future.pop());
+    }
+  }
+
+  // ---------------------------------------------------------------- lyrics
+
+  /**
+   * Split lyrics text into syllables: words by spaces, syllables by "-" (or LilyPond's "--"),
+   * "_" alone skips a note (one syllable held over several notes).
+   * Returns [{text, syllabic: "single"|"begin"|"middle"|"end"} | null (skip)].
+   */
+  function syllables(text) {
+    const out = [];
+    for (const word of (text || "").replace(/\s--\s/g, "-").split(/\s+/).filter(Boolean)) {
+      if (/^_+$/.test(word)) { for (let i = 0; i < word.length; i++) out.push(null); continue; }
+      const parts = word.split("-").filter((p) => p !== "");
+      parts.forEach((p, i) => {
+        const syllabic = parts.length === 1 ? "single" : i === 0 ? "begin" : i === parts.length - 1 ? "end" : "middle";
+        out.push({ text: p.replace(/_/g, " "), syllabic });
+      });
+    }
+    return out;
+  }
+
+  /** The syllable sung on each melody note (by note index), or null. Rests and tied continuations get none. */
+  function noteLyrics(song) {
+    const syl = syllables(song.lyrics);
+    const out = song.melody.map(() => null);
+    let k = 0;
+    song.melody.forEach((n, i) => {
+      if (n.midi === null) return;
+      if (i > 0 && song.melody[i - 1].tie && song.melody[i - 1].midi === n.midi) return;
+      if (k < syl.length) out[i] = syl[k];
+      k++;
+    });
+    return out;
+  }
+
+  /** Rebuild lyrics text from per-note syllables (used by the importers). */
+  function lyricsText(list) {
+    let s = "";
+    list.forEach((x) => {
+      if (!x) { s += " _"; return; }
+      const joinPrev = x.syllabic === "middle" || x.syllabic === "end";
+      s += (joinPrev ? "-" : " ") + x.text.replace(/ /g, "_");
+    });
+    return s.trim();
+  }
+
+  // ---------------------------------------------------------------- repeats
+
+  /**
+   * The order bars are played in, following repeat signs and 1st / 2nd endings.
+   * A bar may carry repeatStart, repeatEnd and ending (1 or 2). Each end-repeat sends the music
+   * back once to the last start-repeat (or the beginning); on the second pass, bars marked with
+   * ending 1 are skipped and those marked 2 are played.
+   */
+  function playOrder(song) {
+    const order = [];
+    const n = song.bars.length;
+    const jumped = new Set();
+    let start = 0;
+    let pass = 1;
+    let b = 0;
+    let afterEnding = false;
+    while (b < n && order.length < 20 * n) {
+      const bar = song.bars[b];
+      if (bar.repeatStart && b !== start) { start = b; pass = 1; }
+      if (bar.ending && bar.ending !== pass) { b++; continue; }
+      if (!bar.ending && afterEnding) { pass = 1; start = b; } // past the endings: a fresh section
+      afterEnding = !!bar.ending && pass > 1;
+      order.push(b);
+      if (bar.repeatEnd && !jumped.has(b)) { jumped.add(b); pass++; b = start; continue; }
+      b++;
+    }
+    return order;
+  }
+
+  R.model = { MIN_BARS, newSong, serialize, deserialize, melodyTicks, layout, barStarts, barAt, noteStarts, melodyBars, parseProgression, applyProgression, formatProgression, display, History, syllables, noteLyrics, lyricsText, playOrder };
+})(globalThis.Rasgueo = globalThis.Rasgueo || {});

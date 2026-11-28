@@ -1,0 +1,329 @@
+// Music theory helpers: pitches, spelling, chord symbols, Stradella bass mapping,
+// guitar chord shapes. Pure functions, no DOM, so they run in Node tests too.
+
+(function (R) {
+  "use strict";
+
+  const TPQ = 24; // ticks per quarter note (divisible by 2, 3, 4, 8 so dots and 16ths are whole numbers)
+
+  const LETTERS = ["C", "D", "E", "F", "G", "A", "B"];
+  const LETTER_PC = { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 };
+  const LATIN = { DO: "C", RE: "D", MI: "E", FA: "F", SOL: "G", LA: "A", SI: "B" };
+  const LATIN_OUT = { C: "Do", D: "Re", E: "Mi", F: "Fa", G: "Sol", A: "La", B: "Si" };
+
+  // Key signatures as fifths (-7..7), major keys. Order of sharps / flats.
+  const SHARP_ORDER = ["F", "C", "G", "D", "A", "E", "B"];
+  const FLAT_ORDER = ["B", "E", "A", "D", "G", "C", "F"];
+  const KEY_NAMES = {
+    "-7": "Cb", "-6": "Gb", "-5": "Db", "-4": "Ab", "-3": "Eb", "-2": "Bb", "-1": "F",
+    0: "C", 1: "G", 2: "D", 3: "A", 4: "E", 5: "B", 6: "F#", 7: "C#",
+  };
+
+  /** Alteration (-1, 0, +1) of each letter in a key with `fifths` sharps (>0) or flats (<0). */
+  function keyAlterations(fifths) {
+    const alt = { C: 0, D: 0, E: 0, F: 0, G: 0, A: 0, B: 0 };
+    if (fifths > 0) SHARP_ORDER.slice(0, fifths).forEach((l) => (alt[l] = 1));
+    if (fifths < 0) FLAT_ORDER.slice(0, -fifths).forEach((l) => (alt[l] = -1));
+    return alt;
+  }
+
+  /**
+   * Spell a MIDI number as {letter, alter, octave} for a key. Diatonic notes take the key's
+   * spelling; chromatic ones are sharps in sharp keys (and C) and flats in flat keys.
+   */
+  function spell(midi, fifths = 0) {
+    const pc = ((midi % 12) + 12) % 12;
+    const alt = keyAlterations(fifths);
+    for (const l of LETTERS) {
+      if ((LETTER_PC[l] + alt[l] + 12) % 12 === pc) return finish(l, alt[l]);
+    }
+    const preferFlat = fifths < 0;
+    for (const l of LETTERS) {
+      const a = preferFlat ? -1 : 1;
+      if ((LETTER_PC[l] + a + 12) % 12 === pc) return finish(l, a);
+    }
+    return finish("C", 0); // unreachable
+    function finish(letter, alter) {
+      // octave follows the letter (B#3 is MIDI 60, Cb4 is MIDI 59)
+      const octave = Math.floor((midi - LETTER_PC[letter] - alter) / 12) - 1;
+      return { letter, alter, octave };
+    }
+  }
+
+  /** "C#4" / "Bb3" / "Do#4" -> MIDI (C4 = 60). */
+  function parsePitch(s) {
+    const m = /^([A-Ga-g]|do|re|mi|fa|sol|la|si)([#b]*)(-?\d+)$/i.exec(s.trim());
+    if (!m) throw new Error(`Bad pitch: ${s}`);
+    const letter = toLetter(m[1]);
+    let alter = 0;
+    for (const c of m[2]) alter += c === "#" ? 1 : -1;
+    return (parseInt(m[3], 10) + 1) * 12 + LETTER_PC[letter] + alter;
+  }
+
+  function toLetter(name) {
+    const up = name.toUpperCase();
+    return LATIN[up] || up;
+  }
+
+  function pitchName(midi, fifths = 0) {
+    const s = spell(midi, fifths);
+    return s.letter + (s.alter > 0 ? "#".repeat(s.alter) : "b".repeat(-s.alter)) + s.octave;
+  }
+
+  function pcName(pc, fifths = 0, latin = false) {
+    const s = spell(60 + pc, fifths);
+    const l = latin ? LATIN_OUT[s.letter] : s.letter;
+    return l + (s.alter > 0 ? "#" : s.alter < 0 ? "b" : "");
+  }
+
+  // ---------------------------------------------------------------- chord symbols
+
+  // Chord qualities: intervals (semitones above the root) and the Stradella button they map to.
+  // M, m, 7, d are the four chord rows of a standard Stradella left hand.
+  const QUALITIES = {
+    "": { iv: [0, 4, 7], strad: "M", xml: "major" },
+    m: { iv: [0, 3, 7], strad: "m", xml: "minor" },
+    7: { iv: [0, 4, 7, 10], strad: "7", xml: "dominant" },
+    m7: { iv: [0, 3, 7, 10], strad: "m", xml: "minor-seventh" },
+    maj7: { iv: [0, 4, 7, 11], strad: "M", xml: "major-seventh" },
+    6: { iv: [0, 4, 7, 9], strad: "M", xml: "major-sixth" },
+    m6: { iv: [0, 3, 7, 9], strad: "m", xml: "minor-sixth" },
+    dim: { iv: [0, 3, 6], strad: "d", xml: "diminished" },
+    dim7: { iv: [0, 3, 6, 9], strad: "d", xml: "diminished-seventh" },
+    m7b5: { iv: [0, 3, 6, 10], strad: "d", xml: "half-diminished" },
+    aug: { iv: [0, 4, 8], strad: "M", xml: "augmented" },
+    sus4: { iv: [0, 5, 7], strad: "M", xml: "suspended-fourth" },
+    9: { iv: [0, 4, 7, 10, 14], strad: "7", xml: "dominant-ninth" },
+  };
+
+  const QUALITY_ALIASES = {
+    "": "", M: "", maj: "", mayor: "",
+    m: "m", min: "m", "-": "m", menor: "m",
+    7: "7", dom7: "7",
+    m7: "m7", "-7": "m7", min7: "m7",
+    maj7: "maj7", M7: "maj7", "7M": "maj7", "Δ": "maj7", "Δ7": "maj7",
+    6: "6", m6: "m6",
+    dim: "dim", "°": "dim", o: "dim", dis: "dim",
+    dim7: "dim7", "°7": "dim7", o7: "dim7",
+    m7b5: "m7b5", "ø": "m7b5", "ø7": "m7b5",
+    aug: "aug", "+": "aug",
+    sus4: "sus4", sus: "sus4",
+    9: "9",
+  };
+
+  /**
+   * Parse a chord symbol: "C", "Am", "G7", "F#m7", "Bbmaj7", "Ddim", "Sol7", "Rem", "Lam/Mi".
+   * Returns {root: pc, quality, bass: pc|null} or null for an unreadable symbol.
+   */
+  function parseChord(sym) {
+    if (!sym) return null;
+    const s = sym.trim();
+    const m = /^(do|re|mi|fa|sol|la|si|[A-Ga-g])([#b]?)([^/]*)(?:\/(do|re|mi|fa|sol|la|si|[A-Ga-g])([#b]?))?$/i.exec(s);
+    if (!m) return null;
+    // "Fa" alone is the latin F, but "Fm" is F minor: try latin names first only when they match a full word
+    let rootName = m[1];
+    let rest = m[3];
+    const letter = toLetter(rootName);
+    if (!(letter in LETTER_PC)) return null;
+    const root = (LETTER_PC[letter] + (m[2] === "#" ? 1 : m[2] === "b" ? -1 : 0) + 12) % 12;
+    const q = QUALITY_ALIASES[rest] ?? QUALITY_ALIASES[rest.toLowerCase()];
+    if (q === undefined) return null;
+    let bass = null;
+    if (m[4]) {
+      const bl = toLetter(m[4]);
+      bass = (LETTER_PC[bl] + (m[5] === "#" ? 1 : m[5] === "b" ? -1 : 0) + 12) % 12;
+    }
+    return { root, quality: q, bass };
+  }
+
+  /** Format a parsed chord back to a symbol, in letter (C D E) or latin (Do Re Mi) names. */
+  function chordName(ch, fifths = 0, latin = false) {
+    if (!ch) return "";
+    let s = pcName(ch.root, fifths, latin) + ch.quality;
+    if (ch.bass !== null && ch.bass !== undefined) s += "/" + pcName(ch.bass, fifths, latin);
+    return s;
+  }
+
+  // ---------------------------------------------------------------- accordion (Stradella)
+
+  // Written ranges for American accordion notation in the bass clef: bass notes below the
+  // middle line (D3), chords above it. These are written pitches; the accordion sounds what
+  // its reeds sound, which is the usual convention in method books.
+  const BASS_LOW = 41; // F2: bass notes are written in F2..E3
+  const CHORD_LOW = 52; // E3: the lowest note of a written chord starts at E3 or above
+
+  /** Written MIDI of a bass button with pitch class pc. */
+  function bassMidi(pc) {
+    return BASS_LOW + ((pc - BASS_LOW) % 12 + 12) % 12;
+  }
+
+  /** Pitch class played by an accordion step for a chord: B root, A fifth (bajo cruzado), T counterbass (major third). */
+  function bassPc(kind, ch) {
+    const root = ch.bass !== null && ch.bass !== undefined && kind === "B" ? ch.bass : ch.root;
+    if (kind === "A") return (ch.root + 7) % 12;
+    if (kind === "T") return (ch.root + 4) % 12;
+    return root;
+  }
+
+  /** Written notes of a Stradella chord button (root position triad, or the 3-note 7 and d buttons). */
+  function stradChord(ch) {
+    const type = QUALITIES[ch.quality].strad;
+    const iv = { M: [0, 4, 7], m: [0, 3, 7], 7: [0, 4, 10], d: [0, 3, 9] }[type];
+    const base = CHORD_LOW + ((ch.root - CHORD_LOW) % 12 + 12) % 12;
+    return { type, notes: iv.map((i) => base + i) };
+  }
+
+  // ---------------------------------------------------------------- guitar
+
+  const GUITAR_TUNING = [40, 45, 50, 55, 59, 64]; // E2 A2 D3 G3 B3 E4, index 0 = 6th string
+
+  // Open-position shapes (frets from 6th string to 1st, -1 = not played).
+  const OPEN = {
+    "0:": [-1, 3, 2, 0, 1, 0], "0:7": [-1, 3, 2, 3, 1, 0], "0:maj7": [-1, 3, 2, 0, 0, 0],
+    "2:": [-1, -1, 0, 2, 3, 2], "2:m": [-1, -1, 0, 2, 3, 1], "2:7": [-1, -1, 0, 2, 1, 2], "2:m7": [-1, -1, 0, 2, 1, 1],
+    "4:": [0, 2, 2, 1, 0, 0], "4:m": [0, 2, 2, 0, 0, 0], "4:7": [0, 2, 0, 1, 0, 0], "4:m7": [0, 2, 0, 0, 0, 0],
+    "5:maj7": [-1, -1, 3, 2, 1, 0],
+    "7:": [3, 2, 0, 0, 0, 3], "7:7": [3, 2, 0, 0, 0, 1],
+    "9:": [-1, 0, 2, 2, 2, 0], "9:m": [-1, 0, 2, 2, 1, 0], "9:7": [-1, 0, 2, 0, 2, 0], "9:m7": [-1, 0, 2, 0, 1, 0],
+    "11:7": [-1, 2, 1, 2, 0, 2],
+  };
+  // Movable shapes relative to the root fret r: E shape (root on 6th string), A shape (root on 5th).
+  const E_SHAPE = {
+    "": [0, 2, 2, 1, 0, 0], m: [0, 2, 2, 0, 0, 0], 7: [0, 2, 0, 1, 0, 0], m7: [0, 2, 0, 0, 0, 0],
+    maj7: [0, null, 1, 1, 0, null], 6: [0, null, 2, 1, 2, null], m6: [0, null, 1, 0, 2, null],
+    sus4: [0, 2, 2, 2, 0, 0], aug: [0, null, 2, 1, 1, null], 9: [0, null, 0, 1, 0, 2],
+  };
+  const A_SHAPE = {
+    "": [null, 0, 2, 2, 2, 0], m: [null, 0, 2, 2, 1, 0], 7: [null, 0, 2, 0, 2, 0], m7: [null, 0, 2, 0, 1, 0],
+    maj7: [null, 0, 2, 1, 2, 0], 6: [null, 0, 2, 2, 2, 2], m6: [null, 0, 2, 2, 1, 2],
+    dim: [null, 0, 1, 2, 1, null], dim7: [null, 0, 1, 2, 1, 2], m7b5: [null, 0, 1, 0, 1, null],
+    aug: [null, 0, 3, 2, 2, 1], sus4: [null, 0, 2, 2, 3, 0], 9: [null, 0, -1, 0, 0, 0],
+  };
+
+  /** Guitar voicing for a chord: frets per string (index 0 = 6th string), -1 = muted. */
+  function guitarShape(ch) {
+    const open = OPEN[`${ch.root}:${ch.quality}`];
+    if (open) return open.slice();
+    const opts = [];
+    for (const [shape, rootString] of [[E_SHAPE, 0], [A_SHAPE, 1]]) {
+      const rel = shape[ch.quality];
+      if (!rel) continue;
+      let r = ((ch.root - GUITAR_TUNING[rootString]) % 12 + 12) % 12;
+      if (r + Math.min(...rel.filter((x) => x !== null)) < 1) r += 12; // keep barre shapes off the nut
+      opts.push(rel.map((x) => (x === null ? -1 : r + x)));
+    }
+    if (!opts.length) return guitarShape({ ...ch, quality: QUALITIES[ch.quality].strad === "m" ? "m" : "" });
+    opts.sort((a, b) => Math.max(...a) - Math.max(...b));
+    return opts[0];
+  }
+
+  /** Sounding MIDI of each played string of a shape, as [{string (1..6, 1 = high e), fret, midi}]. */
+  function shapeNotes(frets) {
+    const out = [];
+    frets.forEach((f, i) => {
+      if (f >= 0) out.push({ string: 6 - i, fret: f, midi: GUITAR_TUNING[i] + f });
+    });
+    return out;
+  }
+
+  /**
+   * Guitar positions for a whole melody, chosen together (a shortest path over all candidate
+   * positions) so the hand stays in one place where it can, as a guitarist would play it.
+   * Input: *written* MIDI numbers of the melody (null for rests). Guitar music is written an
+   * octave above its sound, so a written C4 is played as C3 (5th string, 3rd fret).
+   * Output: [{string (1..6, 1 = high e), fret, midi (sounding)} | null].
+   *
+   * Costs: moving the hand more than a 4-fret stretch is expensive, small moves are cheap,
+   * open strings leave the hand where it is, frets above the 12th cost a little extra,
+   * and changing strings costs a little (to avoid zig-zag fingerings).
+   */
+  function melodyTab(written) {
+    const midis = written.map((m) => (m === null || m === undefined ? null : m - 12));
+    const cands = midis.map((m) => {
+      if (m === null || m === undefined) return null;
+      const out = [];
+      for (let i = 0; i < 6; i++) {
+        const fret = m - GUITAR_TUNING[i];
+        if (fret >= 0 && fret <= 15) out.push({ string: 6 - i, fret });
+      }
+      return out.length ? out : [{ string: m < GUITAR_TUNING[0] ? 6 : 1, fret: Math.max(0, m - (m < GUITAR_TUNING[0] ? GUITAR_TUNING[0] : GUITAR_TUNING[5])) }];
+    });
+    // State = (position on the string, hand position h): the hand covers frets h..h+3. Notes in
+    // the window are free; shifting the hand costs 1 plus a bit per fret shifted. Open strings
+    // leave the hand where it is. Low positions are slightly preferred, high frets cost more.
+    const own = (c) => 0.03 * c.fret + (c.fret > 12 ? 0.6 * (c.fret - 12) : 0);
+    const hands = (c) => {
+      if (c.fret === 0) return [...Array(12).keys()].map((i) => i + 1);
+      const out = [];
+      for (let h = Math.max(1, c.fret - 3); h <= c.fret; h++) out.push(h);
+      return out;
+    };
+    const idx = cands.map((c, i) => (c ? i : -1)).filter((i) => i >= 0);
+    if (!idx.length) return midis.map(() => null);
+    let prev = [];
+    for (const c of cands[idx[0]]) for (const h of hands(c)) prev.push({ c, h, cost: own(c) + 0.02 * h, back: -1 });
+    const layers = [prev];
+    for (let k = 1; k < idx.length; k++) {
+      const cur = [];
+      for (const c of cands[idx[k]]) {
+        for (const h of hands(c)) {
+          let best = null;
+          prev.forEach((p, j) => {
+            const shift = Math.abs(h - p.h);
+            let t = shift ? 1 + 0.3 * shift : 0;
+            if (c.fret === 0 && h !== p.h) return; // an open string never moves the hand
+            t += 0.05 * Math.abs(c.string - p.c.string);
+            const cost = p.cost + t + own(c);
+            if (!best || cost < best.cost) best = { c, h, cost, back: j };
+          });
+          if (best) cur.push(best);
+        }
+      }
+      layers.push(cur);
+      prev = cur;
+    }
+    let j = prev.reduce((bi, p, i) => (p.cost < prev[bi].cost ? i : bi), 0);
+    const out = midis.map(() => null);
+    for (let k = idx.length - 1; k >= 0; k--) {
+      const st = layers[k][j];
+      out[idx[k]] = { string: st.c.string, fret: st.c.fret, midi: midis[idx[k]] };
+      j = st.back;
+    }
+    return out;
+  }
+
+  // ---------------------------------------------------------------- durations
+
+  /** Ticks of a duration code: 1 whole, 2 half, 4 quarter, 8 eighth, 16 sixteenth, 32; with dots. */
+  function durTicks(code, dots = 0) {
+    let t = (TPQ * 4) / code;
+    let add = t;
+    for (let i = 0; i < dots; i++) { add /= 2; t += add; }
+    return t;
+  }
+
+  const DUR_TABLE = [
+    [96, "w", 0], [72, "h", 1], [48, "h", 0], [36, "q", 1], [24, "q", 0],
+    [18, "8", 1], [12, "8", 0], [9, "16", 1], [6, "16", 0], [3, "32", 0],
+  ];
+
+  /** Split ticks into printable values (largest first): [{vf: "q", dots: 1, ticks: 36}]. */
+  function splitTicks(ticks) {
+    const out = [];
+    let left = ticks;
+    while (left > 0) {
+      const d = DUR_TABLE.find(([t]) => t <= left);
+      if (!d) break; // remainder smaller than a 32nd: dropped
+      out.push({ vf: d[1], dots: d[2], ticks: d[0] });
+      left -= d[0];
+    }
+    return out;
+  }
+
+  /** Is this tick count one printable value (no tie needed)? */
+  function isSimpleDur(ticks) {
+    return DUR_TABLE.some(([t]) => t === ticks);
+  }
+
+  R.theory = { TPQ, KEY_NAMES, keyAlterations, spell, parsePitch, pitchName, pcName, QUALITIES, parseChord, chordName, BASS_LOW, CHORD_LOW, bassMidi, bassPc, stradChord, GUITAR_TUNING, guitarShape, shapeNotes, melodyTab, durTicks, splitTicks, isSimpleDur };
+})(globalThis.Rasgueo = globalThis.Rasgueo || {});
