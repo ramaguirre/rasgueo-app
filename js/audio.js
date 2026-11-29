@@ -186,6 +186,7 @@
       this.timer = setInterval(() => {
         const nowTick = fromTick + (performance.now() - start) / 1000 / secPerTick;
         while (k < events.length && events[k].t <= nowTick) { this.onTick?.(events[k], nowTick); k++; }
+        this.onTime?.(nowTick); // where the music is now (ticks on the played timeline, from the start bar)
         if (nowTick > end + TPQ) { this.stop(); onEnd?.(); }
       }, 25);
     }

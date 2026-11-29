@@ -388,6 +388,9 @@
           if (bb) regions.push({ type: "rh", bar: b, step: i, x: bb.getX() - 2, y: bb.getY() - 2, w: bb.getW() + 4, h: bb.getH() + 4 });
         });
         regions.push({ type: "bar", bar: b, x: bx, y: top.getYForLine(-1), w, h: top.getYForLine(5) - top.getYForLine(-1) });
+        // the whole height of the system at this bar (for the playhead)
+        const lowY = bot ? bot.getYForLine(guitar ? 6 : 5) : top.getYForLine(5);
+        regions.push({ type: "barspan", bar: b, x: bx, y: top.getYForLine(-1), w, h: lowY - top.getYForLine(-1) + 4 });
 
         // ---- chord symbols above the melody, placed at their tick
         const marks = [];
@@ -431,6 +434,11 @@
             if (r) caret = { x: r.x + r.w + 2, y: top.getYForLine(-1), h: top.getYForLine(5) - top.getYForLine(-1) };
           }
           if (sel.index === -1 && b === 0) caret = { x: startX - 4, y: top.getYForLine(-1), h: top.getYForLine(5) - top.getYForLine(-1) };
+          // the cursor waits at the start of the bar where the next note goes (after a full bar)
+          if (opts.cursorBar === b && sel.index >= 0 && !mel[b].some((p) => p.index === sel.index)) {
+            const ended = mel[b].every((p) => p.index === null || p.index < sel.index); // the selected note is before this bar
+            if (ended) caret = { x: startX - 4, y: top.getYForLine(-1), h: top.getYForLine(5) - top.getYForLine(-1) };
+          }
         }
       }
       // hyphens between the syllables of a word, halfway between them

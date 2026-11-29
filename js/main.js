@@ -101,10 +101,19 @@
   function patKey() { return song.mode === "guitar" ? "guitarPattern" : "pattern"; }
   function curTicks() { return durTicks(dur.code, dur.trip ? 0 : dur.dots, dur.trip); }
 
+  /**
+   * The bar the cursor is in. A note you clicked (or reached with the arrows) is in its own bar;
+   * while typing, the cursor is where the next note will go, which after a full bar is the start
+   * of the next bar. A click on an empty part of a bar puts the cursor in that bar.
+   */
   function currentBar() {
     if (sel.kind === "lower" || sel.kind === "chord" || sel.kind === "rh") return sel.bar;
+    if (sel.kind === "melody" && sel.bar !== undefined) return sel.bar;
     if (sel.kind === "melody" && sel.index >= 0 && song.melody.length) {
-      return barAt(song, noteStarts(song)[Math.min(sel.index, song.melody.length - 1)]);
+      const i = Math.min(sel.index, song.melody.length - 1);
+      const start = noteStarts(song)[i];
+      if (selByNav) return barAt(song, start);
+      return Math.min(song.bars.length - 1, barAt(song, start + song.melody[i].dur));
     }
     return song.pickup ? 1 : 0;
   }
@@ -113,8 +122,18 @@
 
   function insertNote(midi, preview = true) {
     const note = { midi, dur: curTicks() };
-    commit(() => { song.melody.splice(sel.index + 1, 0, note); });
-    sel = { kind: "melody", index: sel.index + 1 };
+    // the cursor was put in an empty bar after the end of the tune: a rest fills the gap to it
+    let at = sel.index + 1;
+    const target = sel.bar;
+    commit(() => {
+      if (target !== undefined && sel.index === song.melody.length - 1) {
+        const end = song.melody.reduce((t, n) => t + n.dur, 0);
+        const gap = (barStarts(song)[target] ?? end) - end;
+        if (gap > 0) { song.melody.push({ midi: null, dur: gap }); at++; }
+      }
+      song.melody.splice(at, 0, note);
+    });
+    sel = { kind: "melody", index: at };
     selByNav = false;
     if (midi !== null && preview) player.preview(midi, "melody");
     render();
@@ -340,7 +359,7 @@
   function render() {
     const el = $("score");
     const scroll = $("score-wrap").scrollTop;
-    view = renderSong(el, song, { width: el.clientWidth - 2, sel });
+    view = renderSong(el, song, { width: el.clientWidth - 2, sel, cursorBar: sel.kind === "melody" && !selByNav ? currentBar() : null });
     $("score-wrap").scrollTop = scroll;
     updateStatus();
   }
@@ -1116,10 +1135,10 @@
       return;
     }
     // melody
-    if (k === "ArrowLeft") { e.preventDefault(); sel.index = Math.max(-1, sel.index - 1); selByNav = true; render(); return; }
-    if (k === "ArrowRight") { e.preventDefault(); sel.index = Math.min(song.melody.length - 1, sel.index + 1); selByNav = true; render(); return; }
-    if (k === "Home") { sel.index = -1; render(); return; }
-    if (k === "End") { sel.index = song.melody.length - 1; render(); return; }
+    if (k === "ArrowLeft") { e.preventDefault(); sel = { kind: "melody", index: Math.max(-1, sel.index - 1) }; selByNav = true; render(); return; }
+    if (k === "ArrowRight") { e.preventDefault(); sel = { kind: "melody", index: Math.min(song.melody.length - 1, sel.index + 1) }; selByNav = true; render(); return; }
+    if (k === "Home") { sel = { kind: "melody", index: -1 }; selByNav = false; render(); return; }
+    if (k === "End") { sel = { kind: "melody", index: song.melody.length - 1 }; selByNav = false; render(); return; }
     if (k === "ArrowUp" || k === "ArrowDown") { e.preventDefault(); const st = ctrl || e.shiftKey ? 12 : 1; transposeNote(k === "ArrowUp" ? st : -st); return; }
     if (k === "Backspace") { e.preventDefault(); deleteNote(true); return; }
     if (k === "Delete") { e.preventDefault(); deleteNote(false); return; }
@@ -1268,7 +1287,7 @@
     }
     const bar = hit("bar") || hit("melody");
     if (bar) {
-      sel = { kind: "melody", index: lastMelodyIndexBefore(bar.bar) };
+      sel = { kind: "melody", index: lastMelodyIndexBefore(bar.bar), bar: bar.bar };
       selByNav = false;
       render();
     }
@@ -1311,29 +1330,55 @@
   function togglePlay() {
     if (player.playing) { player.stop(); $("btn-play").textContent = "▶ Tocar"; hidePlayhead(); return; }
     const cb = currentBar();
-    player.onTick = (ev) => showPlayhead(ev);
     // from the first full bar means from the very start (the pickup included)
-    player.play(song, cb === (song.pickup ? 1 : 0) ? 0 : cb, () => { $("btn-play").textContent = "▶ Tocar"; hidePlayhead(); });
+    const from = cb === (song.pickup ? 1 : 0) ? 0 : cb;
+    // the bars in the order they are played (repeats unfolded), with the tick where each starts
+    const all = R.model.playOrder(song);
+    const order = all.slice(Math.max(0, all.indexOf(from)));
+    const at = [];
+    let t = 0;
+    for (const b of order) { at.push(t); t += song.barLengths[b]; }
+    player.onTick = null;
+    player.onTime = (now) => {
+      let k = at.length - 1;
+      while (k > 0 && at[k] > now) k--;
+      showPlayhead(order[k], now - at[k]);
+    };
+    player.play(song, from, () => { $("btn-play").textContent = "▶ Tocar"; hidePlayhead(); });
     $("btn-play").textContent = "■ Parar";
   }
 
+  // the playhead: a line that moves through every bar as the music plays, and keeps itself in view
   const playhead = document.createElement("div");
-  playhead.style.cssText = "position:absolute;pointer-events:none;border-radius:4px;background:rgba(29,123,216,.18);border:1px solid rgba(29,123,216,.5);display:none;z-index:3";
+  playhead.className = "playhead";
+  playhead.style.cssText = "position:absolute;pointer-events:none;width:3px;border-radius:2px;background:rgba(29,123,216,.75);box-shadow:0 0 0 3px rgba(29,123,216,.15);display:none;z-index:3";
   $("score-wrap").appendChild(playhead);
-  function showPlayhead(ev) {
-    if (ev.part !== "melody" || !view) return;
-    const r = view.regions.find((g) => g.type === "melody" && g.index === ev.ref.index);
-    if (!r) return;
+  let lastPlayBar = null;
+  function showPlayhead(bar, tin) {
+    if (!view) return;
+    const span = view.regions.find((g) => g.type === "barspan" && g.bar === bar);
+    const zone = view.regions.find((g) => g.type === "chordzone" && g.bar === bar);
+    if (!span) return;
+    const x = zone ? zone.xAt(Math.max(0, Math.min(tin, song.barLengths[bar]))) : span.x + (tin / song.barLengths[bar]) * span.w;
     const svgBox = view.svg.getBoundingClientRect();
     const wrap = $("score-wrap");
     const wrapBox = wrap.getBoundingClientRect();
+    const top = svgBox.top - wrapBox.top + wrap.scrollTop + span.y;
     Object.assign(playhead.style, {
       display: "block",
-      left: `${svgBox.left - wrapBox.left + wrap.scrollLeft + r.x}px`, top: `${svgBox.top - wrapBox.top + wrap.scrollTop + r.y}px`,
-      width: `${r.w}px`, height: `${r.h}px`,
+      left: `${svgBox.left - wrapBox.left + wrap.scrollLeft + x}px`,
+      top: `${top}px`,
+      height: `${span.h}px`,
     });
+    // follow the music down the page: when a new line starts, scroll it into view
+    if (bar !== lastPlayBar) {
+      lastPlayBar = bar;
+      const viewTop = wrap.scrollTop;
+      const viewBottom = viewTop + wrap.clientHeight;
+      if (top < viewTop + 10 || top + span.h > viewBottom - 10) wrap.scrollTo({ top: Math.max(0, top - 60), behavior: "smooth" });
+    }
   }
-  function hidePlayhead() { playhead.style.display = "none"; }
+  function hidePlayhead() { playhead.style.display = "none"; lastPlayBar = null; }
 
   function bind() {
     for (let f = -7; f <= 7; f++) {
@@ -1475,7 +1520,18 @@
     const b = progressionStart();
     commit(() => { errors = applyProgression(song, txt, b); });
     if (errors.length) say(`No entiendo: ${errors.join(", ")}`, true);
-    else say(`Acordes aplicados desde el compás ${barLabel(b)}: el acompañamiento se rellenó solo${song.rh === "on" && song.mode !== "guitar" ? ", con acordes en la mano derecha" : ""}.`);
+    else {
+      let msg = `Acordes aplicados desde el compás ${barLabel(b)}: el acompañamiento se rellenó solo`;
+      if (song.rh === "on" && song.mode !== "guitar") {
+        // say where the right hand stays silent because the bass there was written by hand
+        const n = R.model.parseProgression(txt, song, b).bars.length;
+        const skipped = [];
+        for (let i = b; i < b + n && i < song.bars.length; i++) if (song.bars[i].bass) skipped.push(barLabel(i));
+        msg += ", con acordes en la mano derecha";
+        if (skipped.length) msg += ` (salvo en ${skipped.length > 1 ? "los compases" : "el compás"} ${skipped.join(", ")}: el bajo está escrito a mano; R en el bajo lo devuelve al patrón)`;
+      }
+      say(msg + ".");
+    }
   }
 
   function choosePattern(id, bar) {
