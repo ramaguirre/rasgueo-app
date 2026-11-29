@@ -233,7 +233,8 @@
       if (s.kind === "S") { x += noteXml({ midi: null, ticks: d.ticks, vf: d.vf, dots: d.dots, voice: 5, staff: 2, fifths, tup: p }); continue; }
       // every button of the step as one chord (one stem)
       const midis = [...new Set(btns.flatMap((q) => (q.kind === "C" ? writtenChord(q.chord, song.bassNotation) : [q.midi])))].sort((a, z) => a - z);
-      midis.forEach((m, i) => (x += noteXml({ midi: m, ticks: d.ticks, vf: d.vf, dots: d.dots, voice: 5, staff: 2, chord: i > 0, tieStart, tieStop, fifths, tup: p })));
+      const fing = k === 0 && s.finger ? `<fingering>${s.finger}</fingering>` : "";
+      midis.forEach((m, i) => (x += noteXml({ midi: m, ticks: d.ticks, vf: d.vf, dots: d.dots, voice: 5, staff: 2, chord: i > 0, tieStart, tieStop, fifths, tup: p, technical: i === 0 ? fing : "" })));
     }
     return x;
   }

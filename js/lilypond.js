@@ -218,7 +218,7 @@
       const btns = stepButtons(s);
       const chords = btns.filter((q) => q.kind === "C");
       const midis = [...new Set(btns.flatMap((q) => (q.kind === "C" ? writtenChord(q.chord, song.bassNotation) : [q.midi])))].sort((a, z) => a - z);
-      const marks = k === 0 ? (chords.length ? `^"${chords.map((c) => c.chord.type).join("+")}"` : "") + (btns.some((q) => q.kind === "T") ? '_"—"' : "") : "";
+      const marks = k === 0 ? (s.finger ? `-${s.finger}` : "") + (chords.length ? `^"${chords.map((c) => c.chord.type).join("+")}"` : "") + (btns.some((q) => q.kind === "T") ? '_"—"' : "") : "";
       return (midis.length > 1 ? `<${midis.map((m) => lilyPitch(m, fifths)).join(" ")}>` : lilyPitch(midis[0], fifths)) + dur + tie + marks;
     });
     return tuplets(toks, pieces);

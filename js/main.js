@@ -804,18 +804,20 @@
   // ---------------------------------------------------------------- Stradella keyboard (F2)
   //
   // Four rows of the PC keyboard are four rows of the accordion's left hand, and each column is one
-  // note of the circle of fifths, as on the instrument. The C column is 5 - T - G - B.
-  //   1 2 3 4 5 6 7 8 9 0   seventh chords        (Shift: diminished)
-  //   Q W E R T Y U I O P   minor chords
-  //   A S D F G H J K L Ñ   major chords
-  //   Z X C V B N M , . -   basses                (Shift: counterbass, a major third up)
+  // note of the circle of fifths, as on the instrument. The rows are in the hand's order: the bass
+  // row (nearest the bellows) on top, the seventh row (furthest out) at the bottom, so the fingers
+  // reach for them as on the instrument. The C column is 5 - T - G - B.
+  //   1 2 3 4 5 6 7 8 9 0   basses                (Shift: counterbass, a major third up)
+  //   Q W E R T Y U I O P   major chords
+  //   A S D F G H J K L Ñ   minor chords
+  //   Z X C V B N M , . -   seventh chords        (Shift: diminished)
 
   const STRAD_COLS = [8, 3, 10, 5, 0, 7, 2, 9, 4, 11]; // Ab Eb Bb F C G D A E B
   const STRAD_ROWS = {
-    7: ["Digit1", "Digit2", "Digit3", "Digit4", "Digit5", "Digit6", "Digit7", "Digit8", "Digit9", "Digit0"],
-    m: ["KeyQ", "KeyW", "KeyE", "KeyR", "KeyT", "KeyY", "KeyU", "KeyI", "KeyO", "KeyP"],
-    M: ["KeyA", "KeyS", "KeyD", "KeyF", "KeyG", "KeyH", "KeyJ", "KeyK", "KeyL", "Semicolon"],
-    B: ["KeyZ", "KeyX", "KeyC", "KeyV", "KeyB", "KeyN", "KeyM", "Comma", "Period", "Slash"],
+    B: ["Digit1", "Digit2", "Digit3", "Digit4", "Digit5", "Digit6", "Digit7", "Digit8", "Digit9", "Digit0"],
+    M: ["KeyQ", "KeyW", "KeyE", "KeyR", "KeyT", "KeyY", "KeyU", "KeyI", "KeyO", "KeyP"],
+    m: ["KeyA", "KeyS", "KeyD", "KeyF", "KeyG", "KeyH", "KeyJ", "KeyK", "KeyL", "Semicolon"],
+    7: ["KeyZ", "KeyX", "KeyC", "KeyV", "KeyB", "KeyN", "KeyM", "Comma", "Period", "Slash"],
   };
   const STRAD_KEYS = {};
   for (const [row, codes] of Object.entries(STRAD_ROWS)) codes.forEach((c, i) => (STRAD_KEYS[c] = { row, col: i }));
@@ -847,6 +849,7 @@
   function setStradella(on) {
     if (on && song.mode === "guitar") { say("El teclado Stradella es para el acordeón.", true); return; }
     strad = on;
+    lastWritten = null;
     stradHeld.clear();
     stradGroup = [];
     $("btn-strad").classList.toggle("on", strad);
@@ -854,7 +857,7 @@
     buildPiano();
     render();
     say(strad
-      ? "Teclado Stradella: la columna de Do es 5 · T · G · B (séptima, menor, mayor, bajo). Mayús = contrabajo / disminuido. Teclas juntas = botones juntos. Alt+4, Alt+8… = duración. F2 o Esc vuelve al piano."
+      ? "Teclado Stradella: la columna de Do es 5 · T · G · B (bajo, mayor, menor, séptima). Mayús = contrabajo / disminuido. Teclas juntas = botones juntos. Alt+1…5 = digitación · Alt+Mayús+4, 8… = duración. F2 o Esc vuelve al piano."
       : "Teclado de piano.");
   }
 
@@ -869,18 +872,40 @@
       const s = steps[step];
       if (!s) return;
       if (s.kind === "S" && curTicks() < s.dur) { steps.splice(step + 1, 0, { kind: "S", dur: s.dur - curTicks() }); s.dur = curTicks(); }
-      for (const k of ["ch", "midi", "plus", "frets"]) delete s[k];
+      for (const k of ["ch", "midi", "plus", "frets", "finger"]) delete s[k]; // a new button: the old finger goes too
       Object.assign(s, asStep(ordered[0]));
       if (ordered.length > 1) s.plus = ordered.slice(1).map(asStep);
     });
     say(ordered.map(buttonName).join(" + "));
+    lastWritten = { bar, step };
     moveLower(1, false);
+  }
+
+  let lastWritten = null; // the step the Stradella keyboard wrote last (Alt + finger goes there)
+
+  /** A finger number (1-5) on a left-hand step; the same number again (or 0) takes it away. */
+  function setStepFinger(bar, step, n) {
+    let now = null;
+    editLower(bar, (steps) => {
+      const s = steps[step];
+      if (!s) return;
+      if (!n || s.finger === n) delete s.finger; else s.finger = n;
+      now = s.finger || null;
+    });
+    say(now ? `Digitación ${now} en el bajo.` : "Sin digitación.");
   }
 
   function stradKeyDown(e) {
     const k = e.key;
     if (e.code === "F2" || k === "Escape") { e.preventDefault(); setStradella(false); return; }
-    // lengths: Alt + 1 / 2 / 4 / 8 / 6, Alt + . dot, Alt + 3 triplet
+    // Alt + 1..5: fingering on the step just played (Alt + 0 clears)
+    if (e.altKey && !e.shiftKey && /^Digit[0-5]$/.test(e.code)) {
+      e.preventDefault();
+      const target = lastWritten || (sel.kind === "lower" ? { bar: sel.bar, step: sel.step } : null);
+      if (target) setStepFinger(target.bar, target.step, parseInt(e.code.slice(5), 10));
+      return;
+    }
+    // lengths: Alt + Shift + 1 / 2 / 4 / 8 / 6, Alt + Shift + . dot, Alt + Shift + 3 triplet
     if (e.altKey) {
       const dg = /^Digit(\d)$/.exec(e.code);
       const dd = dg && DURS.find((x) => x.key === dg[1]);
@@ -926,18 +951,18 @@
     const el = $("piano");
     el.innerHTML = "";
     el.classList.add("strad");
-    const rows = [["7", "7"], ["m", "m"], ["M", "M"], ["B", ""]];
+    const rows = [["B", ""], ["M", "M"], ["m", "m"], ["7", "7"]];
     rows.forEach(([row, suffix], r) => {
       const line = document.createElement("div");
       line.className = "srow";
-      line.style.marginLeft = `${(3 - r) * 6}px`; // the rows lean, as on the instrument
+      line.style.marginLeft = `${r * 7}px`; // each row leans right, like the PC keyboard (and the instrument's diagonal)
       STRAD_ROWS[row].forEach((code, i) => {
         const pc = STRAD_COLS[i];
         const d = document.createElement("div");
         d.className = `sbtn${row === "B" ? " sbass" : ""}${pc === 0 ? " sc" : ""}`;
         d.dataset.code = code;
         // the flat side of the circle is spelled with flats (Ab Eb Bb), as on every Stradella chart
-        const name = pcName(pc, i < 4 ? -4 : 4, song.latin) + (row === "M" ? "" : row === "B" ? "" : suffix);
+        const name = pcName(pc, i < 4 ? -4 : 0, song.latin) + (row === "M" ? "" : row === "B" ? "" : suffix);
         const keyLabel = STRAD_LABEL[code] || code.replace(/^(Key|Digit)/, "");
         d.innerHTML = `<b>${keyLabel}</b><span>${name}</span>`;
         d.title = `${row === "B" ? "Bajo" : "Acorde"} ${name} (tecla ${keyLabel})`;
@@ -948,7 +973,7 @@
     });
     const hint = document.createElement("div");
     hint.className = "small";
-    hint.textContent = "Mayús: contrabajo (fila de bajos) · disminuido (fila de séptimas)";
+    hint.textContent = "Filas: bajos · mayores · menores · séptimas. Mayús: contrabajo (bajos) · disminuido (séptimas). Alt+1…5 digitación.";
     el.appendChild(hint);
   }
 
@@ -977,8 +1002,13 @@
     if (ctrl && (e.key === "Delete" || e.key === "Backspace")) { e.preventDefault(); removeBar(); return; }
     if (ctrl && e.key === "Insert") { e.preventDefault(); addBar(); return; }
     // Alt + 1..5: fingering on the selected note (Alt + 0 clears it)
-    if (e.altKey && /^Digit[0-5]$/.test(e.code)) { e.preventDefault(); setArticulation("finger", parseInt(e.code.slice(5), 10)); return; }
     if (strad && !ctrl) { stradKeyDown(e); return; }
+    if (e.altKey && /^Digit[0-5]$/.test(e.code)) {
+      e.preventDefault();
+      const n = parseInt(e.code.slice(5), 10);
+      if (sel.kind === "lower") setStepFinger(sel.bar, sel.step, n); else setArticulation("finger", n);
+      return;
+    }
     if (ctrl || e.altKey) return;
 
     const lower = sel.kind === "lower";

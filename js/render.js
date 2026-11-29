@@ -202,6 +202,7 @@
               sp.forEach((x, i) => { const a = accB(x); if (a) n.addModifier(new VF.Accidental(a), i); });
               if (chords.length) n.addModifier(new VF.Annotation(chords.map((c) => c.chord.type).join("+")).setFont("Arial", 10, "bold").setVerticalJustification(VF.Annotation.VerticalJustify.TOP), 0);
               if (btns.some((x) => x.kind === "T")) n.addModifier(new VF.Annotation("—").setFont("Arial", 14, "bold").setVerticalJustification(VF.Annotation.VerticalJustify.BOTTOM), 0);
+              if (s.finger) n.addModifier(new VF.Annotation(String(s.finger)).setFont("Arial", 10, "italic").setVerticalJustification(VF.Annotation.VerticalJustify.TOP), 0);
             }
             if (d.dots) VF.Dot.buildAndAttach([n], { all: true });
             styleLower(n, b, s);
