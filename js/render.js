@@ -6,7 +6,7 @@
 
   const { spell, KEY_NAMES, melodyTab, parseChord, guitarShape, writtenChord, songMelodyTab, isTriplet, tripletNominal, markTuplets } = R.theory;
   const { melodyBars, display, noteLyrics, rhChords } = R.model;
-  const { barSteps, resolveSteps } = R.patterns;
+  const { barSteps, resolveSteps, stepButtons } = R.patterns;
 
   const SEL = "#d62828";
   const PLAY = "#1d7bd8";
@@ -192,17 +192,16 @@
             const d = durOf(s.dur);
             let n;
             if (s.kind === "S") n = new VF.StaveNote({ keys: ["d/3"], duration: d.vf + "r", dots: d.dots, clef: "bass" });
-            else if (s.kind === "C") {
-              const sp = writtenChord(s.chord, song.bassNotation).map((m) => spell(m, fifths));
-              n = new VF.StaveNote({ keys: sp.map(VFKEY), duration: d.vf, dots: d.dots, clef: "bass", stem_direction: -1 });
+            else {
+              // every button pressed on this step (usually one; two for bass + chord or chord pairs), on one stem
+              const btns = stepButtons(s);
+              const midis = [...new Set(btns.flatMap((x) => (x.kind === "C" ? writtenChord(x.chord, song.bassNotation) : [x.midi])))].sort((p, q) => p - q);
+              const sp = midis.map((m) => spell(m, fifths));
+              const chords = btns.filter((x) => x.kind === "C");
+              n = new VF.StaveNote({ keys: sp.map(VFKEY), duration: d.vf, dots: d.dots, clef: "bass", stem_direction: chords.length ? -1 : 1 });
               sp.forEach((x, i) => { const a = accB(x); if (a) n.addModifier(new VF.Accidental(a), i); });
-              n.addModifier(new VF.Annotation(s.chord.type).setFont("Arial", 10, "bold").setVerticalJustification(VF.Annotation.VerticalJustify.TOP), 0);
-            } else {
-              const sp = spell(s.midi, fifths);
-              n = new VF.StaveNote({ keys: [VFKEY(sp)], duration: d.vf, dots: d.dots, clef: "bass", stem_direction: 1 });
-              const a = accB(sp);
-              if (a) n.addModifier(new VF.Accidental(a), 0);
-              if (s.kind === "T") n.addModifier(new VF.Annotation("—").setFont("Arial", 14, "bold").setVerticalJustification(VF.Annotation.VerticalJustify.BOTTOM), 0);
+              if (chords.length) n.addModifier(new VF.Annotation(chords.map((c) => c.chord.type).join("+")).setFont("Arial", 10, "bold").setVerticalJustification(VF.Annotation.VerticalJustify.TOP), 0);
+              if (btns.some((x) => x.kind === "T")) n.addModifier(new VF.Annotation("—").setFont("Arial", 14, "bold").setVerticalJustification(VF.Annotation.VerticalJustify.BOTTOM), 0);
             }
             if (d.dots) VF.Dot.buildAndAttach([n], { all: true });
             styleLower(n, b, s);

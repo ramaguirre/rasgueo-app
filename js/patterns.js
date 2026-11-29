@@ -16,7 +16,7 @@
 (function (R) {
   "use strict";
 
-  const { durTicks, parseChord, bassPc, bassMidi, stradChord, guitarShape, shapeNotes, TPQ } = R.theory;
+  const { durTicks, parseChord, bassPc, bassMidi, stradChord, stradButtons, guitarShape, shapeNotes, TPQ } = R.theory;
 
   const ACCORDION_KINDS = ["B", "A", "T", "C", "S"];
   const GUITAR_KINDS = ["v", "^", "X", "B", "A", "S"];
@@ -71,15 +71,21 @@
     if (!bars.length) throw new Error("Patrón vacío");
     return bars.map((bar) =>
       bar.split(/\s+/).map((tok) => {
-        const m = /^([A-Za-z^]+?)(1|2|4|8|16|32)(\.*|t)$/.exec(tok);
+        const m = /^([A-Za-z^](?:\+[A-Za-z^])*)(1|2|4|8|16|32)(\.*|t)$/.exec(tok);
         if (!m) throw new Error(`No entiendo "${tok}" (ej.: B4, C8, v16, A4., C8t)`);
-        let kind = m[1];
+        const parts = m[1].split("+");
+        if (parts.length > 1 && mode === "guitar") throw new Error(`"${tok}": en guitarra no se combinan pasos con +`);
+        let kind = parts[0];
+        const extra = parts.slice(1).map((k) => k.toUpperCase());
+        if (extra.some((k) => !ACCORDION_KINDS.includes(k) || k === "S")) throw new Error(`"${tok}": se combinan B, A, T y C (ej.: B+C4)`);
         if (mode !== "guitar") kind = kind.toUpperCase();
         if (mode === "guitar" && kind === "V") kind = "v";
         if (mode === "guitar" && kind === "x") kind = "X";
         if (!kinds.includes(kind)) throw new Error(`"${kind}" no es un paso válido (${kinds.join(" ")})`);
         const trip = m[3] === "t"; // "C8t": a triplet eighth
-        return { kind, dur: durTicks(parseInt(m[2], 10), trip ? 0 : m[3].length, trip) };
+        const step = { kind, dur: durTicks(parseInt(m[2], 10), trip ? 0 : m[3].length, trip) };
+        if (extra.length) step.plus = extra.map((k) => ({ kind: k })); // "B+C4": two buttons at once
+        return step;
       }),
     );
   }
@@ -90,13 +96,14 @@
       .map((bar) =>
         bar
           .map((s) => {
+            const kind = s.kind + (s.plus || []).map((p) => "+" + p.kind).join("");
             for (const [, c] of Object.entries(rev)) {
-              if (durTicks(parseInt(c, 10), 0, true) === s.dur) return s.kind + c + "t";
+              if (durTicks(parseInt(c, 10), 0, true) === s.dur) return kind + c + "t";
               for (let dots = 0; dots <= 2; dots++) {
-                if (durTicks(parseInt(c, 10), dots) === s.dur) return s.kind + c + ".".repeat(dots);
+                if (durTicks(parseInt(c, 10), dots) === s.dur) return kind + c + ".".repeat(dots);
               }
             }
-            return s.kind + "4";
+            return kind + "4";
           })
           .join(" "),
       )
@@ -113,7 +120,7 @@
     while (t < barTicks) {
       const s = steps[i % steps.length];
       const dur = Math.min(s.dur, barTicks - t);
-      out.push({ kind: s.kind, dur });
+      out.push({ kind: s.kind, dur, ...(s.plus ? { plus: s.plus.map((p) => ({ ...p })) } : {}) });
       t += dur;
       i++;
     }
@@ -225,8 +232,6 @@
       const r = { ...s, t };
       t += s.dur;
       if (s.kind === "S") return r;
-      // a bass note typed by hand sounds even where there is no chord symbol
-      if (mode !== "guitar" && ["B", "A", "T"].includes(s.kind) && s.midi !== undefined) return { ...r, midi: s.midi };
       // frets typed in the tab (index 0 = 6th string, -1 = not played): exactly what is written
       if (mode === "guitar" && s.frets) {
         r.shape = s.frets.slice();
@@ -234,7 +239,9 @@
         if (!r.strings.length) return { ...r, kind: "S" };
         return r;
       }
-      if (!ch) return { ...r, kind: "S" };
+      // without a chord symbol only buttons typed by hand (own pitch / own chord) can sound
+      if (!ch && mode === "guitar") return { ...r, kind: "S" };
+      if (!ch && !(["B", "A", "T"].includes(s.kind) && s.midi !== undefined)) return { ...r, kind: "S" };
       if (mode === "guitar") {
         const shape = guitarShape(ch);
         const notes = shapeNotes(shape);
@@ -251,11 +258,32 @@
         }
         return r;
       }
-      if (s.kind === "C") r.chord = stradChord(ch);
-      else r.midi = s.midi !== undefined ? s.midi : bassMidi(bassPc(s.kind, ch));
+      // the main button, then any pressed with it: chord pairs for maj7 / m7 / 6 / 9, and hand-added ones
+      const extra = [];
+      if (s.kind === "C") {
+        const pair = stradButtons(ch);
+        r.chord = pair[0];
+        pair.slice(1).forEach((c) => extra.push({ kind: "C", chord: c }));
+      } else r.midi = s.midi !== undefined ? s.midi : bassMidi(bassPc(s.kind, ch));
+      for (const p of s.plus || []) {
+        const pc = p.ch || ch;
+        if (p.kind === "C") { if (pc) stradButtons(pc).forEach((c) => extra.push({ kind: "C", chord: c })); }
+        else if (p.midi !== undefined || ch) extra.push({ kind: p.kind, midi: p.midi !== undefined ? p.midi : bassMidi(bassPc(p.kind, ch)) });
+      }
+      if (extra.length) r.extra = extra;
       return r;
     });
   }
 
-  R.patterns = { ACCORDION_KINDS, GUITAR_KINDS, PRESETS, parsePattern, patternText, fitBar, barTicks, beatTicks, chordAt, patternAt, findPattern, autoSteps, barSteps, resolveSteps };
+  /**
+   * Every button a resolved accordion step presses (the main one first): [{kind, midi} | {kind: "C", chord}].
+   * Used to draw, play and export steps where two buttons sound together.
+   */
+  function stepButtons(r) {
+    if (!r || r.kind === "S") return [];
+    const main = r.kind === "C" ? { kind: "C", chord: r.chord } : { kind: r.kind, midi: r.midi };
+    return [main, ...(r.extra || [])];
+  }
+
+  R.patterns = { stepButtons, ACCORDION_KINDS, GUITAR_KINDS, PRESETS, parsePattern, patternText, fitBar, barTicks, beatTicks, chordAt, patternAt, findPattern, autoSteps, barSteps, resolveSteps };
 })(globalThis.Rasgueo = globalThis.Rasgueo || {});

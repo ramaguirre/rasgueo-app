@@ -3,7 +3,7 @@
 (function (R) {
   "use strict";
 
-  const { TPQ, KEY_NAMES, durTicks, parseChord, chordName, pcName, bassMidi, spell, identifyChord, GUITAR_TUNING, songMelodyTab, isTriplet, voicings, chordTones } = R.theory;
+  const { TPQ, KEY_NAMES, durTicks, parseChord, chordName, pcName, bassMidi, spell, identifyChord, GUITAR_TUNING, songMelodyTab, isTriplet, voicings, chordTones, stradChord } = R.theory;
   const { newSong, layout, serialize, deserialize, History, applyProgression, formatProgression, barStarts, noteStarts, barAt, display, syllables, firstFullBar, deleteBar, insertBar, rhChords } = R.model;
   const { PRESETS, parsePattern, findPattern, patternAt, barSteps, resolveSteps, barTicks, beatTicks } = R.patterns;
   const { renderSong } = R.render;
@@ -172,7 +172,7 @@
   // ---- accompaniment (lower staff)
 
   function stepsOf(b) {
-    return song.bars[b][lowerKey()] || barSteps(song, b, mode()).map((s) => ({ kind: s.kind, dur: s.dur }));
+    return song.bars[b][lowerKey()] || barSteps(song, b, mode()).map((s) => ({ kind: s.kind, dur: s.dur, ...(s.plus ? { plus: s.plus.map((p) => ({ ...p })) } : {}) }));
   }
 
   /** Edit the steps of bar b by hand (the first edit copies the automatic ones). */
@@ -183,6 +183,25 @@
       song.bars[b][lowerKey()] = steps;
     }, { quiet: true });
     updateSelPanel();
+  }
+
+  /** Add a second button to the selected left-hand step (bass + chord, two chords...), or take it away. */
+  function togglePlus(kind) {
+    const { bar, step } = sel;
+    const names = { B: "bajo", A: "alterno", T: "contrabajo", C: "acorde" };
+    let msg = "";
+    editLower(bar, (steps) => {
+      const s = steps[step];
+      if (!s) return;
+      if (s.kind === "S") { s.kind = kind; msg = `Botón ${names[kind]}.`; return; }
+      if (s.kind === kind && !s.plus?.length) { msg = `Ya es ${names[kind]}: elige otro botón para sumarlo.`; return; }
+      const plus = s.plus || [];
+      const i = plus.findIndex((p) => p.kind === kind);
+      if (i >= 0) { plus.splice(i, 1); msg = `Sin el ${names[kind]} extra.`; } else { plus.push({ kind }); msg = `${names[kind][0].toUpperCase() + names[kind].slice(1)} junto con el botón principal.`; }
+      if (plus.length) s.plus = plus; else delete s.plus;
+    });
+    previewStep(resolveSteps(song, bar, stepsOf(bar), mode())[step]);
+    say(msg);
   }
 
   function setKind(kind) {
@@ -237,8 +256,7 @@
   function previewStep(r) {
     if (!r || r.kind === "S") return;
     if (mode() === "guitar") (r.strings || []).forEach((n) => player.preview(n.midi, "guitar"));
-    else if (r.chord) r.chord.notes.forEach((m) => player.preview(m, "chord"));
-    else player.preview(r.midi, "bass");
+    else R.patterns.stepButtons(r).forEach((x) => (x.kind === "C" ? x.chord.notes.forEach((m) => player.preview(m, "chord")) : player.preview(x.midi, "bass")));
   }
 
   function diatonicShift(midi, steps) {
@@ -390,7 +408,7 @@
         const b = document.createElement("button");
         b.innerHTML = `${kd.label}<small>${kd.key}</small>`;
         b.classList.toggle("on", r?.kind === kd.kind);
-        b.onclick = () => setKind(kd.kind);
+        b.onclick = (ev) => (ev.shiftKey && mode() === "accordion" && kd.kind !== "S" ? togglePlus(kd.kind) : setKind(kd.kind));
         k.appendChild(b);
       }
     } else info.textContent = "Nada seleccionado.";
@@ -487,7 +505,9 @@
   }
 
   function buildPiano() {
+    if (strad) { buildStradella(); return; }
     const el = $("piano");
+    el.classList.remove("strad");
     el.innerHTML = "";
     const whites = [0, 2, 4, 5, 7, 9, 11, 12, 14, 16];
     const w = 100 / whites.length;
@@ -781,6 +801,157 @@
     keyDown(`midi${note}`, note);
   }
 
+  // ---------------------------------------------------------------- Stradella keyboard (F2)
+  //
+  // Four rows of the PC keyboard are four rows of the accordion's left hand, and each column is one
+  // note of the circle of fifths, as on the instrument. The C column is 5 - T - G - B.
+  //   1 2 3 4 5 6 7 8 9 0   seventh chords        (Shift: diminished)
+  //   Q W E R T Y U I O P   minor chords
+  //   A S D F G H J K L Ñ   major chords
+  //   Z X C V B N M , . -   basses                (Shift: counterbass, a major third up)
+
+  const STRAD_COLS = [8, 3, 10, 5, 0, 7, 2, 9, 4, 11]; // Ab Eb Bb F C G D A E B
+  const STRAD_ROWS = {
+    7: ["Digit1", "Digit2", "Digit3", "Digit4", "Digit5", "Digit6", "Digit7", "Digit8", "Digit9", "Digit0"],
+    m: ["KeyQ", "KeyW", "KeyE", "KeyR", "KeyT", "KeyY", "KeyU", "KeyI", "KeyO", "KeyP"],
+    M: ["KeyA", "KeyS", "KeyD", "KeyF", "KeyG", "KeyH", "KeyJ", "KeyK", "KeyL", "Semicolon"],
+    B: ["KeyZ", "KeyX", "KeyC", "KeyV", "KeyB", "KeyN", "KeyM", "Comma", "Period", "Slash"],
+  };
+  const STRAD_KEYS = {};
+  for (const [row, codes] of Object.entries(STRAD_ROWS)) codes.forEach((c, i) => (STRAD_KEYS[c] = { row, col: i }));
+  const STRAD_LABEL = { Semicolon: "Ñ", Comma: ",", Period: ".", Slash: "-" };
+  let strad = false;
+  const stradHeld = new Set();
+  let stradGroup = [];
+
+  /** The button a key plays: {kind: "B" | "T", midi} for basses, {kind: "C", ch} for chords. */
+  function stradButton(code, shift) {
+    const k = STRAD_KEYS[code];
+    if (!k) return null;
+    const pc = STRAD_COLS[k.col];
+    if (k.row === "B") return shift ? { kind: "T", midi: bassMidi(pc + 4) } : { kind: "B", midi: bassMidi(pc) };
+    const quality = k.row === "M" ? "" : k.row === "m" ? "m" : shift ? "dim" : "7";
+    return { kind: "C", ch: { root: pc, quality, bass: null } };
+  }
+
+  function buttonName(btn) {
+    if (btn.kind === "C") return chordName(btn.ch, song.key, song.latin);
+    return pcName(btn.midi % 12, song.key, song.latin) + (btn.kind === "T" ? " (contrabajo)" : "");
+  }
+
+  function soundButton(btn) {
+    if (btn.kind === "C") stradChord(btn.ch).notes.forEach((m) => player.preview(m, "chord"));
+    else player.preview(btn.midi, "bass");
+  }
+
+  function setStradella(on) {
+    if (on && song.mode === "guitar") { say("El teclado Stradella es para el acordeón.", true); return; }
+    strad = on;
+    stradHeld.clear();
+    stradGroup = [];
+    $("btn-strad").classList.toggle("on", strad);
+    if (strad && sel.kind !== "lower") sel = { kind: "lower", bar: currentBar(), step: 0 };
+    buildPiano();
+    render();
+    say(strad
+      ? "Teclado Stradella: la columna de Do es 5 · T · G · B (séptima, menor, mayor, bajo). Mayús = contrabajo / disminuido. Teclas juntas = botones juntos. Alt+4, Alt+8… = duración. F2 o Esc vuelve al piano."
+      : "Teclado de piano.");
+  }
+
+  /** Write the buttons pressed together on the selected left-hand step, then go on to the next step. */
+  function writeButtons(btns) {
+    if (sel.kind !== "lower") sel = { kind: "lower", bar: currentBar(), step: 0 };
+    const { bar, step } = sel;
+    // a bass goes first (it decides the stem and the pitch of the step), then the others
+    const ordered = [...btns.filter((b) => b.kind !== "C"), ...btns.filter((b) => b.kind === "C")];
+    const asStep = (b) => (b.kind === "C" ? { kind: "C", ch: { ...b.ch } } : { kind: b.kind, midi: b.midi });
+    editLower(bar, (steps) => {
+      const s = steps[step];
+      if (!s) return;
+      if (s.kind === "S" && curTicks() < s.dur) { steps.splice(step + 1, 0, { kind: "S", dur: s.dur - curTicks() }); s.dur = curTicks(); }
+      for (const k of ["ch", "midi", "plus", "frets"]) delete s[k];
+      Object.assign(s, asStep(ordered[0]));
+      if (ordered.length > 1) s.plus = ordered.slice(1).map(asStep);
+    });
+    say(ordered.map(buttonName).join(" + "));
+    moveLower(1, false);
+  }
+
+  function stradKeyDown(e) {
+    const k = e.key;
+    if (e.code === "F2" || k === "Escape") { e.preventDefault(); setStradella(false); return; }
+    // lengths: Alt + 1 / 2 / 4 / 8 / 6, Alt + . dot, Alt + 3 triplet
+    if (e.altKey) {
+      const dg = /^Digit(\d)$/.exec(e.code);
+      const dd = dg && DURS.find((x) => x.key === dg[1]);
+      if (dd) { e.preventDefault(); dur = { code: dd.code, dots: 0, trip: dur.trip }; updateStatus(); return; }
+      if (e.code === "Period") { e.preventDefault(); dur.dots = dur.dots ? 0 : 1; dur.trip = false; updateStatus(); return; }
+      if (e.code === "Digit3") { e.preventDefault(); dur.trip = !dur.trip; if (dur.trip) dur.dots = 0; updateStatus(); return; }
+      return;
+    }
+    if (e.code in STRAD_KEYS) {
+      e.preventDefault();
+      if (e.repeat) return;
+      const btn = stradButton(e.code, e.shiftKey);
+      stradHeld.add(e.code);
+      stradGroup.push(btn);
+      soundButton(btn);
+      flashStrad(e.code);
+      return;
+    }
+    if (k === "Delete" || k === "Backspace") { e.preventDefault(); if (sel.kind === "lower") { setKind("S"); moveLower(1, false); } return; }
+    if (k === "ArrowLeft" || k === "ArrowRight") { e.preventDefault(); if (sel.kind === "lower") moveLower(k === "ArrowRight" ? 1 : -1); return; }
+    if (k === " ") { e.preventDefault(); togglePlay(); }
+  }
+
+  function stradKeyUp(e) {
+    if (!stradHeld.delete(e.code) || stradHeld.size) return;
+    const btns = stradGroup;
+    stradGroup = [];
+    // the same button twice (a key pressed again while others are held) counts once
+    const seen = new Set();
+    const uniq = btns.filter((b) => { const id = JSON.stringify(b); if (seen.has(id)) return false; seen.add(id); return true; });
+    if (uniq.length) writeButtons(uniq);
+  }
+
+  function flashStrad(code) {
+    const k = document.querySelector(`#piano [data-code="${code}"]`);
+    if (!k) return;
+    k.classList.add("down");
+    setTimeout(() => k.classList.remove("down"), 140);
+  }
+
+  /** The on-screen Stradella diagram: four staggered rows, each button with its PC key. */
+  function buildStradella() {
+    const el = $("piano");
+    el.innerHTML = "";
+    el.classList.add("strad");
+    const rows = [["7", "7"], ["m", "m"], ["M", "M"], ["B", ""]];
+    rows.forEach(([row, suffix], r) => {
+      const line = document.createElement("div");
+      line.className = "srow";
+      line.style.marginLeft = `${(3 - r) * 6}px`; // the rows lean, as on the instrument
+      STRAD_ROWS[row].forEach((code, i) => {
+        const pc = STRAD_COLS[i];
+        const d = document.createElement("div");
+        d.className = `sbtn${row === "B" ? " sbass" : ""}${pc === 0 ? " sc" : ""}`;
+        d.dataset.code = code;
+        // the flat side of the circle is spelled with flats (Ab Eb Bb), as on every Stradella chart
+        const name = pcName(pc, i < 4 ? -4 : 4, song.latin) + (row === "M" ? "" : row === "B" ? "" : suffix);
+        const keyLabel = STRAD_LABEL[code] || code.replace(/^(Key|Digit)/, "");
+        d.innerHTML = `<b>${keyLabel}</b><span>${name}</span>`;
+        d.title = `${row === "B" ? "Bajo" : "Acorde"} ${name} (tecla ${keyLabel})`;
+        d.onmousedown = (ev) => { ev.preventDefault(); const btn = stradButton(code, ev.shiftKey); soundButton(btn); writeButtons([btn]); };
+        line.appendChild(d);
+      });
+      el.appendChild(line);
+    });
+    const hint = document.createElement("div");
+    hint.className = "small";
+    hint.textContent = "Mayús: contrabajo (fila de bajos) · disminuido (fila de séptimas)";
+    el.appendChild(hint);
+  }
+
   // ---------------------------------------------------------------- keyboard
 
   function typing(e) {
@@ -800,12 +971,14 @@
     const ctrl = e.ctrlKey || e.metaKey;
     if (ctrl && e.code === "KeyS") { e.preventDefault(); saveFile(); return; }
     if (typing(e)) return;
+    if (e.code === "F2" && !strad) { e.preventDefault(); setStradella(true); return; }
     if (ctrl && e.code === "KeyZ") { e.preventDefault(); e.shiftKey ? redo() : undo(); return; }
     if (ctrl && e.code === "KeyY") { e.preventDefault(); redo(); return; }
     if (ctrl && (e.key === "Delete" || e.key === "Backspace")) { e.preventDefault(); removeBar(); return; }
     if (ctrl && e.key === "Insert") { e.preventDefault(); addBar(); return; }
     // Alt + 1..5: fingering on the selected note (Alt + 0 clears it)
     if (e.altKey && /^Digit[0-5]$/.test(e.code)) { e.preventDefault(); setArticulation("finger", parseInt(e.code.slice(5), 10)); return; }
+    if (strad && !ctrl) { stradKeyDown(e); return; }
     if (ctrl || e.altKey) return;
 
     const lower = sel.kind === "lower";
@@ -877,6 +1050,7 @@
     }
     if (lower) {
       const kd = KINDS[mode()].find((x) => x.key.toLowerCase() === k.toLowerCase());
+      if (kd && e.shiftKey && mode() === "accordion" && kd.kind !== "S") { e.preventDefault(); togglePlus(kd.kind); return; }
       if (kd) { e.preventDefault(); setKind(kd.kind); return; }
       if (e.code === "KeyR") { resetBar(sel.bar); return; }
       if (k === "ArrowUp" || k === "ArrowDown") { e.preventDefault(); shiftLower(k === "ArrowUp" ? (e.shiftKey ? 12 : 1) : (e.shiftKey ? -12 : -1)); return; }
@@ -896,8 +1070,11 @@
     if (e.code === "KeyR" && !lower) { resetBar(currentBar()); return; }
   });
 
-  document.addEventListener("keyup", (e) => { if (e.code in PIANO) keyUp(e.code); });
-  window.addEventListener("blur", () => { held.clear(); group = []; }); // a key released elsewhere
+  document.addEventListener("keyup", (e) => {
+    if (strad) { stradKeyUp(e); return; }
+    if (e.code in PIANO) keyUp(e.code);
+  });
+  window.addEventListener("blur", () => { held.clear(); group = []; stradHeld.clear(); stradGroup = []; }); // a key released elsewhere
 
   function moveLower(dir, sound = true) {
     let { bar, step } = sel;
@@ -1169,6 +1346,7 @@
   $("bass-notation").onchange = () => commit(() => { song.bassNotation = $("bass-notation").value; });
     $("diagrams").onchange = () => commit(() => { song.diagrams = $("diagrams").checked; });
     document.querySelectorAll("#mode button").forEach((b) => (b.onclick = () => {
+      if (b.dataset.mode === "guitar" && strad) setStradella(false);
       commit(() => { song.mode = b.dataset.mode; });
       if (sel.kind === "lower") sel = { kind: "melody", index: song.melody.length - 1 };
       render();
@@ -1211,6 +1389,7 @@
     $("btn-play").onclick = togglePlay;
     $("btn-help").onclick = () => $("help").showModal();
     $("btn-midi").onclick = connectMidi;
+    $("btn-strad").onclick = () => setStradella(!strad);
     // buttons should not keep the keyboard focus, or Space would press them again
     document.querySelectorAll("button").forEach((b) => b.addEventListener("mouseup", () => b.blur()));
     window.addEventListener("resize", () => { clearTimeout(window._rz); window._rz = setTimeout(render, 120); });

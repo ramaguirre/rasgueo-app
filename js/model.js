@@ -195,7 +195,7 @@
     song.barLengths.forEach((_, b) => {
       const steps = resolveSteps(song, b, barSteps(song, b, "accordion"), "accordion");
       out.push(steps.map((s) => {
-        if (s.kind !== "C") return { t: s.t, dur: s.dur, notes: null, sym: null };
+        if (s.kind !== "C" && !(s.extra || []).some((x) => x.kind === "C")) return { t: s.t, dur: s.dur, notes: null, sym: null };
         const ch = s.ch || chordAt(song, b, s.t);
         if (!ch) return { t: s.t, dur: s.dur, notes: null, sym: null };
         const sym = s.ch ? null : chordSymbolAt(song, b, s.t);

@@ -283,11 +283,33 @@
     return notation === "spelled" ? chord.notes : [chord.notes[0]];
   }
 
-  function stradChord(ch) {
-    const type = QUALITIES[ch.quality].strad;
+  /** One Stradella chord button: its root (pitch class) and row (M, m, 7, d), with its written notes. */
+  function buttonChord(root, type) {
     const iv = { M: [0, 4, 7], m: [0, 3, 7], 7: [0, 4, 10], d: [0, 3, 9] }[type];
-    const base = CHORD_LOW + ((ch.root - CHORD_LOW) % 12 + 12) % 12;
-    return { type, notes: iv.map((i) => base + i) };
+    const r = ((root % 12) + 12) % 12;
+    const base = CHORD_LOW + ((r - CHORD_LOW) % 12 + 12) % 12;
+    return { type, root: r, notes: iv.map((i) => base + i) };
+  }
+
+  function stradChord(ch) {
+    return buttonChord(ch.root, QUALITIES[ch.quality].strad);
+  }
+
+  /**
+   * The chord buttons that sound a chord: one for the four rows (M m 7 d), or two pressed
+   * together for the chords the rows lack, as accordionists do:
+   *   maj7 = M + m a third up (C + Em = C E G B)    m7 = m + M a minor third up (Am + C)
+   *   6    = M + m a sixth up (C + Am = C E G A)    9  = 7 + m a fifth up (C7 + Gm)
+   */
+  function stradButtons(ch) {
+    const r = ch.root;
+    switch (ch.quality) {
+      case "maj7": return [buttonChord(r, "M"), buttonChord(r + 4, "m")];
+      case "m7": return [buttonChord(r, "m"), buttonChord(r + 3, "M")];
+      case "6": return [buttonChord(r, "M"), buttonChord(r + 9, "m")];
+      case "9": return [buttonChord(r, "7"), buttonChord(r + 7, "m")];
+      default: return [stradChord(ch)];
+    }
   }
 
   // ---------------------------------------------------------------- guitar
@@ -504,5 +526,5 @@
     return groups;
   }
 
-  R.theory = { chordTones, voicings, handMovement, rhVoicing, isTriplet, tripletNominal, markTuplets, songMelodyTab, identifyChord, writtenChord, TPQ, KEY_NAMES, keyAlterations, spell, parsePitch, pitchName, pcName, QUALITIES, parseChord, chordName, BASS_LOW, CHORD_LOW, bassMidi, bassPc, stradChord, GUITAR_TUNING, guitarShape, shapeNotes, melodyTab, durTicks, splitTicks, isSimpleDur };
+  R.theory = { buttonChord, stradButtons, chordTones, voicings, handMovement, rhVoicing, isTriplet, tripletNominal, markTuplets, songMelodyTab, identifyChord, writtenChord, TPQ, KEY_NAMES, keyAlterations, spell, parsePitch, pitchName, pcName, QUALITIES, parseChord, chordName, BASS_LOW, CHORD_LOW, bassMidi, bassPc, stradChord, GUITAR_TUNING, guitarShape, shapeNotes, melodyTab, durTicks, splitTicks, isSimpleDur };
 })(globalThis.Rasgueo = globalThis.Rasgueo || {});

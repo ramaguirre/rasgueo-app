@@ -13,7 +13,7 @@
 
   const { TPQ, spell, parseChord, splitTicks, durTicks, KEY_NAMES, melodyTab, guitarShape, writtenChord, songMelodyTab, markTuplets } = R.theory;
   const { layout, melodyBars, newSong, barStarts, syllables, lyricsText, rhChords, rhAnchorsOut, rhAnchorsIn } = R.model;
-  const { barSteps, resolveSteps, barTicks } = R.patterns;
+  const { barSteps, resolveSteps, barTicks, stepButtons } = R.patterns;
 
   const LILY_DUR = { w: "1", h: "2", q: "4", 8: "8", 16: "16", 32: "32" };
   const LILY_QUAL = { "": "", m: ":m", 7: ":7", m7: ":m7", maj7: ":maj7", 6: ":6", m6: ":m6", dim: ":dim", dim7: ":dim7", m7b5: ":m7.5-", aug: ":aug", sus4: ":sus4", 9: ":9" };
@@ -214,8 +214,12 @@
       const dur = LILY_DUR[d.vf] + ".".repeat(d.dots);
       const tie = s.kind !== "S" && k < n - 1 ? "~" : "";
       if (s.kind === "S") return "r" + dur;
-      if (s.kind === "C") return `<${writtenChord(s.chord, song.bassNotation).map((m) => lilyPitch(m, fifths)).join(" ")}>${dur}${tie}${k === 0 ? `^"${s.chord.type}"` : ""}`;
-      return lilyPitch(s.midi, fifths) + dur + tie + (s.kind === "T" && k === 0 ? '_"—"' : "");
+      // every button of the step as one chord: notes, row letters above (M+m), counterbass dash below
+      const btns = stepButtons(s);
+      const chords = btns.filter((q) => q.kind === "C");
+      const midis = [...new Set(btns.flatMap((q) => (q.kind === "C" ? writtenChord(q.chord, song.bassNotation) : [q.midi])))].sort((a, z) => a - z);
+      const marks = k === 0 ? (chords.length ? `^"${chords.map((c) => c.chord.type).join("+")}"` : "") + (btns.some((q) => q.kind === "T") ? '_"—"' : "") : "";
+      return (midis.length > 1 ? `<${midis.map((m) => lilyPitch(m, fifths)).join(" ")}>` : lilyPitch(midis[0], fifths)) + dur + tie + marks;
     });
     return tuplets(toks, pieces);
   }

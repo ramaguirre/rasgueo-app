@@ -101,3 +101,13 @@ kbd { display: inline-block; min-width: 1.6em; text-align: center; padding: 0 4p
   #score { border: 0; }
   #score .caret { display: none; }
 }
+
+/* the Stradella diagram: staggered rows of round buttons, the C column marked */
+.piano.strad { height: auto; display: flex; flex-direction: column; gap: 3px; }
+.piano .srow { display: flex; gap: 3px; }
+.piano .sbtn { width: 24px; height: 24px; border-radius: 50%; border: 1px solid #777; background: #fff; display: flex; flex-direction: column; align-items: center; justify-content: center; font-size: 8px; line-height: 1; cursor: pointer; }
+.piano .sbtn b { font-size: 10px; }
+.piano .sbtn span { color: #777; }
+.piano .sbtn.sbass { background: #f1ebe2; }
+.piano .sbtn.sc { border: 2px solid var(--accent); }
+.piano .sbtn.down, .piano .sbtn:active { background: var(--accent); color: #fff; }

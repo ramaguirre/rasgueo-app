@@ -45,8 +45,10 @@
         const ref = { kind: "lower", bar: b, step: i };
         if (s.kind === "S") return;
         if (mode === "accordion") {
-          if (s.kind === "C") ev.push({ t, dur: s.dur, midi: s.chord.notes, part: "chord", ref });
-          else ev.push({ t, dur: s.dur, midi: [s.midi, s.midi + 12], part: "bass", ref });
+          for (const x of R.patterns.stepButtons(s)) {
+            if (x.kind === "C") ev.push({ t, dur: s.dur, midi: x.chord.notes, part: "chord", ref });
+            else ev.push({ t, dur: s.dur, midi: [x.midi, x.midi + 12], part: "bass", ref });
+          }
         } else {
           const strum = s.kind === "v" ? "down" : s.kind === "^" ? "up" : s.kind === "X" ? "mute" : "bass";
           ev.push({ t, dur: s.dur, midi: s.strings.map((x) => x.midi), part: "guitar", strum, ref });

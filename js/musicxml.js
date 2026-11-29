@@ -14,7 +14,7 @@
 
   const { TPQ, spell, parseChord, QUALITIES, splitTicks, melodyTab, guitarShape, writtenChord, songMelodyTab, isTriplet, markTuplets } = R.theory;
   const { layout, melodyBars, newSong, noteLyrics, lyricsText, rhChords, rhAnchorsOut, rhAnchorsIn } = R.model;
-  const { barSteps, resolveSteps, barTicks } = R.patterns;
+  const { barSteps, resolveSteps, barTicks, stepButtons } = R.patterns;
   const { esc, parseXml, q } = R.xml;
 
   const TYPE = { w: "whole", h: "half", q: "quarter", 8: "eighth", 16: "16th", 32: "32nd" };
@@ -226,12 +226,14 @@
       const { s, k, d } = p;
       const tieStart = s.kind !== "S" && k < p.n - 1;
       const tieStop = s.kind !== "S" && k > 0;
-      if (k === 0 && s.kind === "C") x += words(s.chord.type, "above", 2);
-      if (k === 0 && s.kind === "T") x += words("—", "below", 2);
-      if (s.kind === "S") x += noteXml({ midi: null, ticks: d.ticks, vf: d.vf, dots: d.dots, voice: 5, staff: 2, fifths, tup: p });
-      else if (s.kind === "C") {
-        writtenChord(s.chord, song.bassNotation).forEach((m, i) => (x += noteXml({ midi: m, ticks: d.ticks, vf: d.vf, dots: d.dots, voice: 5, staff: 2, chord: i > 0, tieStart, tieStop, fifths, tup: p })));
-      } else x += noteXml({ midi: s.midi, ticks: d.ticks, vf: d.vf, dots: d.dots, voice: 5, staff: 2, tieStart, tieStop, fifths, tup: p });
+      const btns = stepButtons(s);
+      const chords = btns.filter((q) => q.kind === "C");
+      if (k === 0 && chords.length) x += words(chords.map((c) => c.chord.type).join("+"), "above", 2);
+      if (k === 0 && btns.some((q) => q.kind === "T")) x += words("—", "below", 2);
+      if (s.kind === "S") { x += noteXml({ midi: null, ticks: d.ticks, vf: d.vf, dots: d.dots, voice: 5, staff: 2, fifths, tup: p }); continue; }
+      // every button of the step as one chord (one stem)
+      const midis = [...new Set(btns.flatMap((q) => (q.kind === "C" ? writtenChord(q.chord, song.bassNotation) : [q.midi])))].sort((a, z) => a - z);
+      midis.forEach((m, i) => (x += noteXml({ midi: m, ticks: d.ticks, vf: d.vf, dots: d.dots, voice: 5, staff: 2, chord: i > 0, tieStart, tieStop, fifths, tup: p })));
     }
     return x;
   }
