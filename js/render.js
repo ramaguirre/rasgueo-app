@@ -42,7 +42,7 @@
     const guitar = song.mode === "guitar";
     const mel = melodyBars(song);
     // right-hand chords (accordion): a second voice on the treble staff, stems down
-    const rhOn = !guitar && song.rh === "on";
+    const rhOn = !guitar && R.model.hasRh(song);
     const rh = rhOn ? rhChords(song) : null;
     const lower = song.barLengths.map((_, b) => {
       const steps = resolveSteps(song, b, barSteps(song, b, guitar ? "guitar" : "accordion"), guitar ? "guitar" : "accordion");

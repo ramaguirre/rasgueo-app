@@ -78,7 +78,7 @@
       mode: song.mode, pattern: song.pattern, guitarPattern: song.guitarPattern, latin: song.latin, tab: song.tab, diagrams: song.diagrams, bassNotation: song.bassNotation, rh: song.rh, rhInversion: song.rhInversion, rhRegister: song.rhRegister,
       melodyStrings: song.melody.some((n) => n.str) ? song.melody.map((n) => n.str || 0) : undefined,
       customPatterns: song.customPatterns,
-      bars: song.bars.map((b) => ({ bass: b.bass, guitar: b.guitar, pattern: b.pattern, guitarPattern: b.guitarPattern, rhAnchors: rhAnchorsOut(b) })),
+      bars: song.bars.map((b) => ({ bass: b.bass, guitar: b.guitar, pattern: b.pattern, guitarPattern: b.guitarPattern, rhAnchors: rhAnchorsOut(b), rh: b.rh || undefined })),
     };
     const partial = song.pickup ? `\\partial ${lilyLen(song.pickup)} ` : "";
     let out = '\\version "2.24.0"\n';
@@ -132,7 +132,7 @@
       out += "izquierda = {\n  \\clef bass \\global " + partial + "\n";
       song.barLengths.forEach((len, b) => (out += "  " + accordionBar(song, b, fifths) + " |\n"));
       out += "}\n\n";
-      const rh = song.rh === "on" ? rhChords(song) : null;
+      const rh = R.model.hasRh(song) ? rhChords(song) : null;
       if (rh) {
         // right-hand chords: a second voice on the treble staff, silent spacers where it rests
         out += "derecha = {\n  \\global " + partial + "\n";

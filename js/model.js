@@ -49,7 +49,13 @@
   function deserialize(text) {
     const s = JSON.parse(text);
     const base = newSong();
-    return layout({ ...base, ...s, bars: s.bars || [], melody: s.melody || [] });
+    const song = layout({ ...base, ...s, bars: s.bars || [], melody: s.melody || [] });
+    // songs saved before right-hand chords were applied per bar: keep them where they were
+    if (song.rh === "on" && !song.bars.some((b) => "rh" in b)) {
+      let any = false;
+      song.bars.forEach((b) => { if (b.chords.length || any) { b.rh = true; any = true; } });
+    }
+    return song;
   }
 
   function melodyTicks(song) {
@@ -65,7 +71,7 @@
     const pickup = song.pickup > 0 && song.pickup < full ? song.pickup : 0;
     song.pickup = pickup;
     const need = melodyTicks(song);
-    const used = (b) => (b.chords || []).length || b.bass || b.guitar || b.pattern || b.guitarPattern || b.repeatStart || b.repeatEnd || b.ending;
+    const used = (b) => (b.chords || []).length || b.bass || b.guitar || b.pattern || b.guitarPattern || b.repeatStart || b.repeatEnd || b.ending || b.rh;
     const lastUsed = song.bars.reduce((a, b, i) => (used(b) ? i : a), -1);
     const lengths = [];
     let total = 0;
@@ -195,8 +201,9 @@
     };
     song.barLengths.forEach((_, b) => {
       const steps = resolveSteps(song, b, barSteps(song, b, "accordion"), "accordion");
-      // only where the left hand plays its applied pattern: a bar written or edited by hand gets none
-      if (song.bars[b].bass) {
+      // only in bars where right-hand chords were applied (with the progression), and only while the
+      // left hand plays its applied pattern: a bar written or edited by hand gets none
+      if (!song.bars[b].rh || song.bars[b].bass) {
         out.push([{ t: 0, dur: song.barLengths[b], notes: null, sym: null }]);
         prev = null;
         prevKey = null;
@@ -223,6 +230,11 @@
       }));
     });
     return out;
+  }
+
+  /** Does any bar carry right-hand chords? */
+  function hasRh(song) {
+    return song.mode !== "guitar" && song.bars.some((b) => b.rh);
   }
 
   /** Right-hand voicings chosen by hand, per bar, for the files' side channel. */
@@ -418,6 +430,13 @@
     const { bars, errors, offset } = parseProgression(text, song, start);
     if (errors.length) return errors;
     song.bars.forEach((b, i) => { if (i >= offset) b.chords = bars[i - offset] || []; });
+    // right-hand chords go in (or come out of) the bars this progression covers, as the option says
+    const rhOn = song.rh === "on";
+    song.bars.forEach((b, i) => {
+      if (i < offset) return;
+      if (rhOn && i < offset + bars.length) b.rh = true;
+      else delete b.rh;
+    });
     for (let i = song.bars.length; i < bars.length + offset; i++) {
       song.bars.push({ chords: bars[i - offset], bass: null, guitar: null });
     }
@@ -548,5 +567,5 @@
     return order;
   }
 
-  R.model = { insertLowerStep, removeLowerStep, editableSteps, rhAnchorsOut, rhAnchorsIn, rhChords, chordSymbolAt, RH_CENTER, deleteBar, insertBar, firstFullBar, MIN_BARS, newSong, serialize, deserialize, melodyTicks, layout, barStarts, barAt, noteStarts, melodyBars, parseProgression, applyProgression, formatProgression, display, History, syllables, noteLyrics, lyricsText, playOrder };
+  R.model = { hasRh, insertLowerStep, removeLowerStep, editableSteps, rhAnchorsOut, rhAnchorsIn, rhChords, chordSymbolAt, RH_CENTER, deleteBar, insertBar, firstFullBar, MIN_BARS, newSong, serialize, deserialize, melodyTicks, layout, barStarts, barAt, noteStarts, melodyBars, parseProgression, applyProgression, formatProgression, display, History, syllables, noteLyrics, lyricsText, playOrder };
 })(globalThis.Rasgueo = globalThis.Rasgueo || {});

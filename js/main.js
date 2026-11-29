@@ -1356,7 +1356,13 @@
     });
     $("btn-dot").onclick = () => { dur.dots = dur.dots ? 0 : 1; dur.trip = false; if (selByNav && sel.kind === "melody" && sel.index >= 0) setNoteDur(); updateStatus(); };
     $("btn-trip").onclick = toggleTriplet;
-    $("rh-on").onchange = () => { commit(() => { song.rh = $("rh-on").checked ? "on" : "off"; }); if (song.rh === "on") say("Acordes en la mano derecha: siguen el ritmo de los acordes del bajo."); };
+    // the option only says what "Aplicar" will do; nothing changes on the page until then
+    $("rh-on").onchange = () => {
+      commit(() => { song.rh = $("rh-on").checked ? "on" : "off"; }, { quiet: true });
+      say(song.rh === "on"
+        ? "Al aplicar los acordes se añadirán acordes en la mano derecha (desde el compás del cursor)."
+        : "Al aplicar los acordes se quitarán los de la mano derecha en esos compases.");
+    };
     $("rh-inv").onchange = () => commit(() => { song.rhInversion = parseInt($("rh-inv").value, 10); });
     $("rh-reg").onchange = () => commit(() => { song.rhRegister = $("rh-reg").value; });
     $("btn-stacc").onclick = () => setArticulation("stacc");
@@ -1469,7 +1475,7 @@
     const b = progressionStart();
     commit(() => { errors = applyProgression(song, txt, b); });
     if (errors.length) say(`No entiendo: ${errors.join(", ")}`, true);
-    else say(`Acordes aplicados desde el compás ${barLabel(b)}: el acompañamiento se rellenó solo.`);
+    else say(`Acordes aplicados desde el compás ${barLabel(b)}: el acompañamiento se rellenó solo${song.rh === "on" && song.mode !== "guitar" ? ", con acordes en la mano derecha" : ""}.`);
   }
 
   function choosePattern(id, bar) {

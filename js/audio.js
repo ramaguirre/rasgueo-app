@@ -20,7 +20,7 @@
     const bs = barStarts(song);
     const mel = melodyBars(song);
     const mode = song.mode === "guitar" ? "guitar" : "accordion";
-    const rh = mode === "accordion" && song.rh === "on" ? R.model.rhChords(song) : null;
+    const rh = mode === "accordion" && R.model.hasRh(song) ? R.model.rhChords(song) : null;
     let order = playOrder(song);
     const k0 = Math.max(0, order.indexOf(fromBar));
     order = order.slice(k0);
