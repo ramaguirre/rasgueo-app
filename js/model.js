@@ -31,7 +31,7 @@
       tab: "accomp", // guitar tablature: "accomp" (the strumming), "melody", or "none"
       melody: [],
       lyrics: "",
-    rh: "off", // right-hand chords following the left-hand chord buttons: "off" | "on"
+    rh: "off", // add right-hand chords when a progression is applied: "off" | "on"
     rhInversion: 0, // inversion of the first right-hand chord (0 root position, 1 first, 2 second, 3 third)
     rhRegister: "mid", // "low" | "mid" | "high"
 
@@ -50,11 +50,6 @@
     const s = JSON.parse(text);
     const base = newSong();
     const song = layout({ ...base, ...s, bars: s.bars || [], melody: s.melody || [] });
-    // songs saved before right-hand chords were applied per bar: keep them where they were
-    if (song.rh === "on" && !song.bars.some((b) => "rh" in b)) {
-      let any = false;
-      song.bars.forEach((b) => { if (b.chords.length || any) { b.rh = true; any = true; } });
-    }
     return song;
   }
 
