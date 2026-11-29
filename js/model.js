@@ -168,7 +168,8 @@
 
   /**
    * The right hand's chords, bar by bar (accordion, when song.rh is "on"): a chord wherever the
-   * left hand plays a chord button, a rest elsewhere, so both hands share one rhythm. Voicings:
+   * left hand's applied pattern plays a chord button, a rest elsewhere, so both hands share one
+   * rhythm. Bars whose left hand was written or edited by hand get no right-hand chords. Voicings:
    * the first chord in the chosen inversion and register; each new chord then moves the hand
    * least. A chord symbol may carry its own voicing (.rh, set with up/down): it starts a new
    * series that the following chords lead on from.
@@ -194,6 +195,13 @@
     };
     song.barLengths.forEach((_, b) => {
       const steps = resolveSteps(song, b, barSteps(song, b, "accordion"), "accordion");
+      // only where the left hand plays its applied pattern: a bar written or edited by hand gets none
+      if (song.bars[b].bass) {
+        out.push([{ t: 0, dur: song.barLengths[b], notes: null, sym: null }]);
+        prev = null;
+        prevKey = null;
+        return;
+      }
       out.push(steps.map((s) => {
         if (s.kind !== "C" && !(s.extra || []).some((x) => x.kind === "C")) return { t: s.t, dur: s.dur, notes: null, sym: null };
         const ch = s.ch || chordAt(song, b, s.t);
@@ -231,6 +239,82 @@
       });
       delete bar.rhAnchors;
     });
+  }
+
+  // ---------------------------------------------------------------- left hand entered by hand
+
+  const lowerKey = (mode) => (mode === "guitar" ? "guitar" : "bass");
+  const copySteps = (steps) => steps.map((x) => ({ ...x, ...(x.plus ? { plus: x.plus.map((p) => ({ ...p })) } : {}) }));
+
+  /** The steps of bar b to edit: the hand-written ones, or a copy of the pattern's. */
+  function editableSteps(song, b, mode) {
+    return copySteps(song.bars[b][lowerKey(mode)] || R.patterns.barSteps(song, b, mode));
+  }
+
+  /**
+   * Put a new left-hand step in, the way the melody takes a new note:
+   * - on a selected rest (`fill`), the step fills the rest from its start (what is left stays a rest);
+   * - otherwise it is inserted after step `index` and what follows moves later. If the bar gets too
+   *   full, rests at its end absorb the extra first; whatever still does not fit flows into the next
+   *   bar, and so on.
+   * Returns where the new step ended up: {bar, step}.
+   */
+  function insertLowerStep(song, mode, bar, index, newStep, fill = false) {
+    const key = lowerKey(mode);
+    let steps = editableSteps(song, bar, mode);
+    let pos;
+    const cur = steps[index];
+    if (fill && cur && cur.kind === "S") {
+      const d = Math.min(newStep.dur, cur.dur);
+      const rest = cur.dur - d;
+      steps.splice(index, 1, { ...newStep, dur: d }, ...(rest > 0 ? [{ kind: "S", dur: rest }] : []));
+      pos = index;
+    } else {
+      steps.splice(index + 1, 0, newStep);
+      pos = index + 1;
+      // after the last step of a full bar: the new step starts the next bar instead
+      const startsAt = steps.slice(0, pos).reduce((t, x) => t + x.dur, 0);
+      if (startsAt >= song.barLengths[bar]) {
+        if (bar + 1 >= song.bars.length) { song.bars.push({ chords: [], bass: null, guitar: null }); layout(song); }
+        const next = editableSteps(song, bar + 1, mode);
+        const fillNext = next[0] && next[0].kind === "S";
+        return insertLowerStep(song, mode, bar + 1, fillNext ? 0 : -1, newStep, fillNext);
+      }
+    }
+    let b = bar;
+    let keep = pos; // the new step is never pushed out of its own bar
+    for (let guard = 0; guard < 1000; guard++) {
+      let over = steps.reduce((a, x) => a + x.dur, 0) - song.barLengths[b];
+      // rests at the end of the bar absorb the extra
+      while (over > 0 && steps.length - 1 > keep && steps[steps.length - 1].kind === "S") {
+        const last = steps[steps.length - 1];
+        if (last.dur <= over) { over -= last.dur; steps.pop(); } else { last.dur -= over; over = 0; }
+      }
+      const carry = [];
+      while (over > 0 && steps.length - 1 > keep) {
+        const last = steps.pop();
+        if (last.dur <= over) { carry.unshift(last); over -= last.dur; } else { carry.unshift({ ...last, dur: over }); last.dur -= over; steps.push(last); over = 0; }
+      }
+      if (over > 0) steps[keep].dur -= over; // the new step itself is cut at the barline
+      song.bars[b][key] = steps;
+      if (!carry.length) break;
+      b++;
+      if (b >= song.bars.length) { song.bars.push({ chords: [], bass: null, guitar: null }); layout(song); }
+      steps = carry.concat(editableSteps(song, b, mode));
+      keep = -1;
+    }
+    layout(song);
+    return { bar, step: pos };
+  }
+
+  /** Remove left-hand step `index` of bar b: the steps after it move earlier and a rest fills the end. */
+  function removeLowerStep(song, mode, b, index) {
+    const steps = editableSteps(song, b, mode);
+    const [gone] = steps.splice(index, 1);
+    if (!gone) return;
+    const last = steps[steps.length - 1];
+    if (last && last.kind === "S") last.dur += gone.dur; else steps.push({ kind: "S", dur: gone.dur });
+    song.bars[b][lowerKey(mode)] = steps;
   }
 
   // ---------------------------------------------------------------- bars
@@ -464,5 +548,5 @@
     return order;
   }
 
-  R.model = { rhAnchorsOut, rhAnchorsIn, rhChords, chordSymbolAt, RH_CENTER, deleteBar, insertBar, firstFullBar, MIN_BARS, newSong, serialize, deserialize, melodyTicks, layout, barStarts, barAt, noteStarts, melodyBars, parseProgression, applyProgression, formatProgression, display, History, syllables, noteLyrics, lyricsText, playOrder };
+  R.model = { insertLowerStep, removeLowerStep, editableSteps, rhAnchorsOut, rhAnchorsIn, rhChords, chordSymbolAt, RH_CENTER, deleteBar, insertBar, firstFullBar, MIN_BARS, newSong, serialize, deserialize, melodyTicks, layout, barStarts, barAt, noteStarts, melodyBars, parseProgression, applyProgression, formatProgression, display, History, syllables, noteLyrics, lyricsText, playOrder };
 })(globalThis.Rasgueo = globalThis.Rasgueo || {});

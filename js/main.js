@@ -4,7 +4,7 @@
   "use strict";
 
   const { TPQ, KEY_NAMES, durTicks, parseChord, chordName, pcName, bassMidi, spell, identifyChord, GUITAR_TUNING, songMelodyTab, isTriplet, voicings, chordTones, stradChord } = R.theory;
-  const { newSong, layout, serialize, deserialize, History, applyProgression, formatProgression, barStarts, noteStarts, barAt, display, syllables, firstFullBar, deleteBar, insertBar, rhChords } = R.model;
+  const { newSong, layout, serialize, deserialize, History, applyProgression, formatProgression, barStarts, noteStarts, barAt, display, syllables, firstFullBar, deleteBar, insertBar, rhChords, insertLowerStep, removeLowerStep } = R.model;
   const { PRESETS, parsePattern, findPattern, patternAt, barSteps, resolveSteps, barTicks, beatTicks } = R.patterns;
   const { renderSong } = R.render;
   const { Player } = R.audio;
@@ -612,6 +612,12 @@
     const { bar, step } = sel;
     const g = mode() === "guitar";
     if (g && !ch) { tabNote(ms[0]); return; }
+    if (!g) {
+      const newStep = ch ? { kind: "C", ch: { root: ch.root, quality: ch.quality, bass: null }, dur: curTicks() } : { kind: "B", midi: bassMidi(ms[0] % 12), dur: curTicks() };
+      placeLower(newStep);
+      say(ch ? `Acorde ${chordName(ch, song.key, song.latin)}` : `Bajo ${pcName(ms[0] % 12, song.key, song.latin)}`);
+      return;
+    }
     editLower(bar, (steps) => {
       const s = steps[step];
       if (!s) return;
@@ -863,22 +869,31 @@
 
   /** Write the buttons pressed together on the selected left-hand step, then go on to the next step. */
   function writeButtons(btns) {
-    if (sel.kind !== "lower") sel = { kind: "lower", bar: currentBar(), step: 0 };
-    const { bar, step } = sel;
     // a bass goes first (it decides the stem and the pitch of the step), then the others
     const ordered = [...btns.filter((b) => b.kind !== "C"), ...btns.filter((b) => b.kind === "C")];
     const asStep = (b) => (b.kind === "C" ? { kind: "C", ch: { ...b.ch } } : { kind: b.kind, midi: b.midi });
-    editLower(bar, (steps) => {
-      const s = steps[step];
-      if (!s) return;
-      if (s.kind === "S" && curTicks() < s.dur) { steps.splice(step + 1, 0, { kind: "S", dur: s.dur - curTicks() }); s.dur = curTicks(); }
-      for (const k of ["ch", "midi", "plus", "frets", "finger"]) delete s[k]; // a new button: the old finger goes too
-      Object.assign(s, asStep(ordered[0]));
-      if (ordered.length > 1) s.plus = ordered.slice(1).map(asStep);
-    });
+    const newStep = { ...asStep(ordered[0]), dur: curTicks() };
+    if (ordered.length > 1) newStep.plus = ordered.slice(1).map(asStep);
+    const at = placeLower(newStep);
     say(ordered.map(buttonName).join(" + "));
-    lastWritten = { bar, step };
-    moveLower(1, false);
+    lastWritten = at;
+  }
+
+  /**
+   * Put a new left-hand step in, like a melody note: on a selected rest it fills the rest; otherwise
+   * it goes after the selected step and the rest of the left hand moves later (flowing into the
+   * next bars if needed). The new step becomes the selection, so the next one goes after it.
+   */
+  function placeLower(newStep) {
+    if (sel.kind !== "lower") sel = { kind: "lower", bar: currentBar(), step: 0 };
+    const { bar, step } = sel;
+    const cur = stepsOf(bar)[step];
+    let at = null;
+    commit(() => { at = insertLowerStep(song, mode(), bar, step, newStep, !!cur && cur.kind === "S"); }, { quiet: true });
+    sel = { kind: "lower", bar: at.bar, step: at.step };
+    selByNav = false;
+    render();
+    return at;
   }
 
   let lastWritten = null; // the step the Stradella keyboard wrote last (Alt + finger goes there)
@@ -924,7 +939,9 @@
       flashStrad(e.code);
       return;
     }
-    if (k === "Delete" || k === "Backspace") { e.preventDefault(); if (sel.kind === "lower") { setKind("S"); moveLower(1, false); } return; }
+    if ((k === "Delete" || k === "Backspace") && e.shiftKey) { e.preventDefault(); if (sel.kind === "lower") clearLowerBar(); return; }
+    if (k === "Backspace") { e.preventDefault(); if (sel.kind === "lower") { const { bar, step } = sel; commit(() => removeLowerStep(song, mode(), bar, step), { quiet: true }); sel = { kind: "lower", bar, step: Math.max(0, step - 1) }; render(); } return; }
+    if (k === "Delete") { e.preventDefault(); if (sel.kind === "lower") { setKind("S"); moveLower(1, false); } return; }
     if (k === "ArrowLeft" || k === "ArrowRight") { e.preventDefault(); if (sel.kind === "lower") moveLower(k === "ArrowRight" ? 1 : -1); return; }
     if (k === " ") { e.preventDefault(); togglePlay(); }
   }
@@ -1039,8 +1056,8 @@
     if (d) {
       e.preventDefault();
       dur = { code: d.code, dots: 0, trip: dur.trip };
-      if (lower) setLowerDur(curTicks());
-      else if (selByNav && sel.index >= 0) setNoteDur();
+      if (lower && selByNav) setLowerDur(curTicks());
+      else if (!lower && selByNav && sel.index >= 0) setNoteDur();
       updateStatus();
       return;
     }
@@ -1049,8 +1066,8 @@
       e.preventDefault();
       dur.dots = dur.dots ? 0 : 1;
       dur.trip = false;
-      if (lower) setLowerDur(curTicks());
-      else if (selByNav && sel.index >= 0) setNoteDur();
+      if (lower && selByNav) setLowerDur(curTicks());
+      else if (!lower && selByNav && sel.index >= 0) setNoteDur();
       updateStatus();
       return;
     }
@@ -1086,6 +1103,15 @@
       if (k === "ArrowUp" || k === "ArrowDown") { e.preventDefault(); shiftLower(k === "ArrowUp" ? (e.shiftKey ? 12 : 1) : (e.shiftKey ? -12 : -1)); return; }
       if (k === "ArrowLeft" || k === "ArrowRight") { e.preventDefault(); moveLower(k === "ArrowRight" ? 1 : -1); return; }
       if ((k === "Delete" || k === "Backspace") && e.shiftKey) { e.preventDefault(); clearLowerBar(); return; }
+      if (k === "Backspace" && mode() === "accordion") {
+        // like the melody: take the step out; what follows moves earlier, a rest fills the end
+        e.preventDefault();
+        const { bar, step } = sel;
+        commit(() => removeLowerStep(song, mode(), bar, step), { quiet: true });
+        sel = { kind: "lower", bar, step: Math.max(0, step - 1) };
+        render();
+        return;
+      }
       if (k === "Delete" || k === "Backspace") { e.preventDefault(); setKind("S"); return; }
       return;
     }
@@ -1112,6 +1138,7 @@
     if (step < 0) { if (bar === 0) return; bar--; step = resolveSteps(song, bar, stepsOf(bar), mode()).length - 1; }
     else if (step >= resolveSteps(song, bar, stepsOf(bar), mode()).length) { if (bar >= song.bars.length - 1) return; bar++; step = 0; }
     sel = { kind: "lower", bar, step, ...(sel.string ? { string: sel.string } : {}) };
+    selByNav = true;
     render();
     if (sound) previewStep(resolveSteps(song, bar, stepsOf(bar), mode())[step]);
   }
@@ -1221,6 +1248,7 @@
     if (low) {
       e.preventDefault();
       sel = { kind: "lower", bar: low.bar, step: low.step, ...(low.line1 !== undefined ? { string: stringAt(low) } : {}) };
+      selByNav = true;
       render();
       const r = resolveSteps(song, low.bar, stepsOf(low.bar), mode())[low.step];
       previewStep(r);

@@ -258,6 +258,15 @@
           voiceL.addTickables(lNotes);
           voices.push(voiceL);
         }
+        // beams for eighths and shorter, grouped by beat. They must exist BEFORE the notes are drawn:
+        // a note that is not yet beamed draws its own flag, and the picture then has flags and beams.
+        let beams = [];
+        try {
+          const groups = VF.Beam.getDefaultBeamGroups(`${song.time[0]}/${song.time[1]}`);
+          const keep = { groups, beam_rests: false, maintain_stem_directions: rhOn };
+          beams = VF.Beam.generateBeams(mNotes.filter((n) => n instanceof VF.StaveNote), keep);
+          if (rhOn) beams = beams.concat(VF.Beam.generateBeams(rNotes.filter((n) => n instanceof VF.StaveNote), { ...keep, maintain_stem_directions: true }));
+        } catch { beams = []; /* beaming is cosmetic */ }
         const startX = Math.max(top.getNoteStartX(), bot ? bot.getNoteStartX() : 0);
         top.setNoteStartX(startX);
         bot?.setNoteStartX(startX);
@@ -268,6 +277,7 @@
         voiceM.draw(ctx, top);
         if (voiceR) voiceR.draw(ctx, top);
         if (voiceL) voiceL.draw(ctx, bot);
+        beams.forEach((bm) => bm.setContext(ctx).draw());
         tuplets.forEach((tp) => tp.setContext(ctx).draw());
         // VexFlow attaches dots to stemmed tab notes but does not draw them: put them beside the stem
         if (guitar) {
@@ -280,13 +290,6 @@
           }
         }
 
-        // beams for eighths and shorter, grouped by beat
-        try {
-          const groups = VF.Beam.getDefaultBeamGroups(`${song.time[0]}/${song.time[1]}`);
-          const keep = { groups, beam_rests: false, maintain_stem_directions: rhOn };
-          VF.Beam.generateBeams(mNotes.filter((n) => n instanceof VF.StaveNote), keep).forEach((bm) => bm.setContext(ctx).draw());
-          if (rhOn) VF.Beam.generateBeams(rNotes.filter((n) => n instanceof VF.StaveNote), { ...keep, maintain_stem_directions: true }).forEach((bm) => bm.setContext(ctx).draw());
-        } catch { /* beaming is cosmetic */ }
 
         // ---- ties in the melody (also across bars and lines)
         mel[b].forEach((p, i) => {

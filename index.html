@@ -127,17 +127,6 @@
           <button id="btn-del-bar" title="Ctrl + Supr">Borrar compás</button>
         </div>
       </div>
-      <div class="panel" id="panel-rh">
-        <h3>Mano derecha</h3>
-        <label class="small"><input type="checkbox" id="rh-on"> Acordes que siguen a los acordes del bajo</label>
-        <div class="row small">Primer acorde:
-          <select id="rh-inv"><option value="0">fundamental</option><option value="1">1ª inversión</option><option value="2">2ª inversión</option><option value="3">3ª inversión</option></select>
-        </div>
-        <div class="row small">Registro:
-          <select id="rh-reg"><option value="low">grave</option><option value="mid">medio</option><option value="high">agudo</option></select>
-        </div>
-        <div class="small">Los demás acordes eligen la inversión más cercana (menos movimiento de la mano). Clic en un acorde y <kbd>↑</kbd><kbd>↓</kbd> para otra inversión: los siguientes se acomodan desde ahí. <kbd>R</kbd> vuelve a lo automático.</div>
-      </div>
       <div class="panel" id="panel-pattern">
         <h3>Patrón</h3>
         <div class="small" id="pat-current"></div>
@@ -148,6 +137,17 @@
         <div class="row"><button id="btn-pat-try" title="Aplicar este texto desde el compás seleccionado">Probar</button></div>
         <div class="row"><input id="pat-name" type="text" placeholder="Nombre del patrón nuevo"> <button id="btn-pat-save">Guardar</button></div>
         <div class="small err" id="pat-err"></div>
+      </div>
+      <div class="panel" id="panel-rh">
+        <h3>Mano derecha</h3>
+        <label class="small"><input type="checkbox" id="rh-on"> Acordes que siguen a los acordes del bajo</label>
+        <div class="row small">Primer acorde:
+          <select id="rh-inv"><option value="0">fundamental</option><option value="1">1ª inversión</option><option value="2">2ª inversión</option><option value="3">3ª inversión</option></select>
+        </div>
+        <div class="row small">Registro:
+          <select id="rh-reg"><option value="low">grave</option><option value="mid">medio</option><option value="high">agudo</option></select>
+        </div>
+        <div class="small">Los demás acordes eligen la inversión más cercana (menos movimiento de la mano). Clic en un acorde y <kbd>↑</kbd><kbd>↓</kbd> para otra inversión: los siguientes se acomodan desde ahí. <kbd>R</kbd> vuelve a lo automático.</div>
       </div>
     </aside>
   </main>
