@@ -73,7 +73,8 @@
     const add = () => { const len = lengths.length === 0 && pickup ? pickup : full; lengths.push(len); total += len; };
     while (total < need) add();
     if (need > 0 && total === need) add(); // a free bar after the melody, so there is always room to type
-    while (lengths.length < Math.max(MIN_BARS, lastUsed + 1)) add();
+    // never fewer than MIN_BARS, the last bar with something in it, or the bars asked for (song.minBars)
+    while (lengths.length < Math.max(MIN_BARS, lastUsed + 1, song.minBars || 0)) add();
     while (song.bars.length < lengths.length) song.bars.push({ chords: [], bass: null, guitar: null });
     song.bars.length = lengths.length;
     for (const b of song.bars) { b.chords = b.chords || []; b.bass = b.bass || null; b.guitar = b.guitar || null; }
@@ -357,7 +358,15 @@
     song.melody = out;
     song.bars.splice(b, 1);
     if (b === 0 && song.pickup) song.pickup = 0; // the pickup bar itself was removed
+    if (song.minBars) song.minBars = Math.max(0, song.minBars - 1); // the song really gets one bar shorter
     layout(song);
+  }
+
+  /** Add an empty bar at the end of the song (it stays, even while empty). Returns its index. */
+  function appendBar(song) {
+    song.minBars = song.bars.length + 1;
+    layout(song);
+    return song.bars.length - 1;
   }
 
   /** Insert an empty bar before bar b (never before a pickup bar). A note held across the barline is split. */
@@ -384,6 +393,7 @@
     // past the end of the melody there is nothing to move: the bar is just added
     song.melody = out;
     song.bars.splice(b, 0, { chords: [], bass: null, guitar: null });
+    if (song.minBars) song.minBars += 1;
     layout(song);
   }
 
@@ -571,5 +581,5 @@
     return order;
   }
 
-  R.model = { hasRh, insertLowerStep, removeLowerStep, editableSteps, rhAnchorsOut, rhAnchorsIn, rhChords, chordSymbolAt, RH_CENTER, deleteBar, insertBar, firstFullBar, MIN_BARS, newSong, serialize, deserialize, melodyTicks, layout, barStarts, barAt, noteStarts, melodyBars, parseProgression, applyProgression, formatProgression, display, History, syllables, noteLyrics, lyricsText, playOrder };
+  R.model = { appendBar, hasRh, insertLowerStep, removeLowerStep, editableSteps, rhAnchorsOut, rhAnchorsIn, rhChords, chordSymbolAt, RH_CENTER, deleteBar, insertBar, firstFullBar, MIN_BARS, newSong, serialize, deserialize, melodyTicks, layout, barStarts, barAt, noteStarts, melodyBars, parseProgression, applyProgression, formatProgression, display, History, syllables, noteLyrics, lyricsText, playOrder };
 })(globalThis.Rasgueo = globalThis.Rasgueo || {});

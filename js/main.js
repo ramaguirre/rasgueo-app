@@ -4,7 +4,7 @@
   "use strict";
 
   const { TPQ, KEY_NAMES, durTicks, parseChord, chordName, pcName, bassMidi, spell, identifyChord, GUITAR_TUNING, songMelodyTab, isTriplet, voicings, chordTones, stradChord } = R.theory;
-  const { newSong, layout, serialize, deserialize, History, applyProgression, formatProgression, barStarts, noteStarts, barAt, display, syllables, firstFullBar, deleteBar, insertBar, rhChords, insertLowerStep, removeLowerStep } = R.model;
+  const { newSong, layout, serialize, deserialize, History, applyProgression, formatProgression, barStarts, noteStarts, barAt, display, syllables, firstFullBar, deleteBar, insertBar, rhChords, insertLowerStep, removeLowerStep, appendBar } = R.model;
   const { PRESETS, parsePattern, findPattern, patternAt, barSteps, resolveSteps, barTicks, beatTicks } = R.patterns;
   const { renderSong } = R.render;
   const { Player } = R.audio;
@@ -1111,6 +1111,7 @@
     if (ctrl && e.code === "KeyY") { e.preventDefault(); redo(); return; }
     if (ctrl && (e.key === "Delete" || e.key === "Backspace")) { e.preventDefault(); removeBar(); return; }
     if (ctrl && e.key === "Insert") { e.preventDefault(); addBar(); return; }
+    if (ctrl && e.key === "End") { e.preventDefault(); addBarAtEnd(); return; }
     // Alt + 1..5: fingering on the selected note (Alt + 0 clears it)
     if (strad && !ctrl) { stradKeyDown(e); return; }
     if (e.altKey && /^Digit[0-5]$/.test(e.code)) {
@@ -1284,6 +1285,18 @@
   }
 
   /** Insert an empty bar before the cursor's bar. */
+  /** Add an empty bar at the end; the cursor goes there (the next note goes into it). */
+  function addBarAtEnd() {
+    let b = 0;
+    commit(() => { b = appendBar(song); });
+    sel = { kind: "melody", index: song.melody.length - 1, bar: b };
+    selByNav = false;
+    render();
+    const wrap = $("score-wrap");
+    wrap.scrollTo({ top: wrap.scrollHeight, behavior: "smooth" });
+    say(`Compás ${barLabel(b)} añadido al final.`);
+  }
+
   function addBar() {
     const b = Math.max(currentBar(), song.pickup ? 1 : 0);
     commit(() => insertBar(song, b));
@@ -1500,6 +1513,7 @@
     document.querySelectorAll("#fingers button").forEach((b) => (b.onclick = () => setArticulation("finger", Number(b.dataset.f))));
     $("btn-del-bar").onclick = removeBar;
     $("btn-ins-bar").onclick = addBar;
+    $("btn-add-bar").onclick = addBarAtEnd;
     $("btn-rest").onclick = () => insertNote(null);
     $("btn-tie").onclick = () => toggleTie();
     $("oct-down").onclick = () => { octave = Math.max(1, octave - 1); buildPiano(); updateStatus(); };

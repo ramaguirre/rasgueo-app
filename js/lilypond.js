@@ -75,7 +75,7 @@
     const fifths = song.key;
     const mel = melodyBars(song);
     const extra = {
-      mode: song.mode, pattern: song.pattern, guitarPattern: song.guitarPattern, latin: song.latin, tab: song.tab, diagrams: song.diagrams, bassNotation: song.bassNotation, rh: song.rh, rhInversion: song.rhInversion, rhRegister: song.rhRegister,
+      mode: song.mode, pattern: song.pattern, guitarPattern: song.guitarPattern, latin: song.latin, tab: song.tab, diagrams: song.diagrams, bassNotation: song.bassNotation, rh: song.rh, rhInversion: song.rhInversion, rhRegister: song.rhRegister, minBars: song.minBars || undefined,
       melodyStrings: song.melody.some((n) => n.str) ? song.melody.map((n) => n.str || 0) : undefined,
       customPatterns: song.customPatterns,
       bars: song.bars.map((b) => ({ bass: b.bass, guitar: b.guitar, pattern: b.pattern, guitarPattern: b.guitarPattern, rhAnchors: rhAnchorsOut(b), rh: b.rh || undefined, rhSteps: b.rhSteps || undefined })),
@@ -530,7 +530,7 @@
     if (lyricBlocks.length) song.lyrics = parseLyrics(lyricBlocks[0].body);
     applyMarkers(song, melody?.markers || []);
     if (extra) {
-      for (const k of ["mode", "pattern", "guitarPattern", "latin", "tab", "diagrams", "bassNotation", "rh", "rhInversion", "rhRegister", "customPatterns"]) if (extra[k] !== undefined) song[k] = extra[k];
+      for (const k of ["mode", "pattern", "guitarPattern", "latin", "tab", "diagrams", "bassNotation", "rh", "rhInversion", "rhRegister", "minBars", "customPatterns"]) if (extra[k] !== undefined) song[k] = extra[k];
       (extra.bars || []).forEach((eb, i) => { if (song.bars[i]) Object.assign(song.bars[i], eb); });
       rhAnchorsIn(song);
     }
