@@ -101,7 +101,7 @@
       mode: song.mode, pattern: song.pattern, guitarPattern: song.guitarPattern, latin: song.latin, tab: song.tab, diagrams: song.diagrams, bassNotation: song.bassNotation, rh: song.rh, rhInversion: song.rhInversion, rhRegister: song.rhRegister,
       melodyStrings: song.melody.some((n) => n.str) ? song.melody.map((n) => n.str || 0) : undefined,
       customPatterns: song.customPatterns,
-      bars: song.bars.map((b) => ({ bass: b.bass, guitar: b.guitar, pattern: b.pattern, guitarPattern: b.guitarPattern, rhAnchors: rhAnchorsOut(b), rh: b.rh || undefined })),
+      bars: song.bars.map((b) => ({ bass: b.bass, guitar: b.guitar, pattern: b.pattern, guitarPattern: b.guitarPattern, rhAnchors: rhAnchorsOut(b), rh: b.rh || undefined, rhSteps: b.rhSteps || undefined })),
     };
     let x = '<?xml version="1.0" encoding="UTF-8"?>\n';
     x += '<!DOCTYPE score-partwise PUBLIC "-//Recordare//DTD MusicXML 4.0 Partwise//EN" "http://www.musicxml.org/dtds/partwise.dtd">\n';

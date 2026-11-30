@@ -237,6 +237,12 @@
           const accR = accidentals(fifths);
           rNotes = rh[b].map((x, i) => {
             const d = durOf(x.dur);
+            if (!x.notes && x.own) {
+              // in a right hand edited by hand the rests show (and can be clicked to fill them)
+              const r = new VF.StaveNote({ keys: ["a/3"], duration: d.vf + "r", dots: d.dots, stem_direction: -1 }); // low: under the melody
+              if (sel.kind === "rh" && sel.bar === b && sel.step === i) r.setStyle({ fillStyle: SEL, strokeStyle: SEL });
+              return r;
+            }
             if (!x.notes) return new VF.GhostNote({ duration: d.vf, dots: d.dots });
             const sp = x.notes.map((m) => spell(m, fifths));
             const n = new VF.StaveNote({ keys: sp.map(VFKEY), duration: d.vf, dots: d.dots, stem_direction: -1 });

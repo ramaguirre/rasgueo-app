@@ -66,7 +66,7 @@
     const pickup = song.pickup > 0 && song.pickup < full ? song.pickup : 0;
     song.pickup = pickup;
     const need = melodyTicks(song);
-    const used = (b) => (b.chords || []).length || b.bass || b.guitar || b.pattern || b.guitarPattern || b.repeatStart || b.repeatEnd || b.ending || b.rh;
+    const used = (b) => (b.chords || []).length || b.bass || b.guitar || b.pattern || b.guitarPattern || b.repeatStart || b.repeatEnd || b.ending || b.rh || b.rhSteps;
     const lastUsed = song.bars.reduce((a, b, i) => (used(b) ? i : a), -1);
     const lengths = [];
     let total = 0;
@@ -195,6 +195,16 @@
       return low;
     };
     song.barLengths.forEach((_, b) => {
+      // a bar whose right hand was edited by hand: exactly what was written
+      const own = song.bars[b].rhSteps;
+      if (own) {
+        let t = 0;
+        out.push(own.map((x) => { const r = { t, dur: x.dur, notes: x.notes ? x.notes.slice() : null, sym: null, own: true }; t += x.dur; return r; }));
+        const sounding = own.filter((x) => x.notes);
+        prev = sounding.length ? sounding[sounding.length - 1].notes.slice() : prev;
+        prevKey = null;
+        return;
+      }
       const steps = resolveSteps(song, b, barSteps(song, b, "accordion"), "accordion");
       // only in bars where right-hand chords were applied (with the progression), and only while the
       // left hand plays its applied pattern: a bar written or edited by hand gets none
@@ -418,26 +428,25 @@
   }
 
   /**
-   * Write a progression starting at bar `start` (default: the first full bar). The text stands for
-   * everything from that bar on: bars before it are left alone, bars after the text lose their chords.
+   * Write a progression starting at bar `start` (default: the first full bar). Only the bars the
+   * text covers change: "| A | A |" from bar 5 sets bars 5 and 6 and leaves every other bar alone.
+   * Those bars also get (or lose) right-hand chords, as the song's option says.
    */
   function applyProgression(song, text, start = firstFullBar(song)) {
     const { bars, errors, offset } = parseProgression(text, song, start);
     if (errors.length) return errors;
-    song.bars.forEach((b, i) => { if (i >= offset) b.chords = bars[i - offset] || []; });
-    // right-hand chords go in (or come out of) the bars this progression covers, as the option says
+    // make the bars first, so every covered bar exists before it is written
+    while (song.bars.length < offset + bars.length) song.bars.push({ chords: [], bass: null, guitar: null });
     const rhOn = song.rh === "on";
-    song.bars.forEach((b, i) => {
-      if (i < offset) return;
-      if (rhOn && i < offset + bars.length) b.rh = true;
-      else delete b.rh;
+    bars.forEach((chords, k) => {
+      const b = song.bars[offset + k];
+      b.chords = chords;
+      if (rhOn) b.rh = true; else delete b.rh;
     });
-    for (let i = song.bars.length; i < bars.length + offset; i++) {
-      song.bars.push({ chords: bars[i - offset], bass: null, guitar: null });
-    }
     layout(song);
     return [];
   }
+
 
   /** The progression as text, from bar `from` (default: the first full bar) to the last chord. */
   function formatProgression(song, from = firstFullBar(song)) {

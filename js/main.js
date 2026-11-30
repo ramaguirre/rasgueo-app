@@ -581,14 +581,14 @@
 
   /** One key: a melody note, or (with a bass step selected) a bass note, then on to the next step. */
   function enterNote(midi) {
-    if (sel.kind === "rh") sel = { kind: "melody", index: lastMelodyIndexBefore(sel.bar) }; // typing goes back to the melody
+    if (sel.kind === "rh") { writeRh([midi]); return; }
     if (sel.kind === "lower") writeLower([midi]);
     else insertNote(midi, false);
   }
 
   /** Several keys: a chord symbol at the melody cursor, or a chord button on the selected bass step. */
   function enterChord(ms) {
-    if (sel.kind === "rh") sel = { kind: "melody", index: lastMelodyIndexBefore(sel.bar) };
+    if (sel.kind === "rh") { writeRh(ms); return; }
     const ch = identifyChord(ms);
     if (!ch) { say("No reconozco ese acorde.", true); return; }
     if (sel.kind === "lower") writeLower(ms, ch);
@@ -782,6 +782,80 @@
     if (!c.rh) { say("Este acorde ya es automático."); return; }
     commit(() => { delete c.rh; }, { quiet: true });
     say("Inversión automática.");
+  }
+
+  // ---- right-hand chords edited by hand: the bar keeps exactly what is written (bar.rhSteps)
+
+  /** The right hand of bar b as editable steps: the hand-written ones, or a copy of the automatic ones. */
+  function rhEditSteps(b) {
+    const own = song.bars[b].rhSteps;
+    if (own) return own.map((x) => ({ dur: x.dur, notes: x.notes ? x.notes.slice() : null }));
+    return rhChords(song)[b].map((x) => ({ dur: x.dur, notes: x.notes ? x.notes.slice() : null }));
+  }
+
+  function editRh(b, fn) {
+    commit(() => {
+      const steps = rhEditSteps(b);
+      fn(steps);
+      song.bars[b].rhSteps = steps;
+      song.bars[b].rh = true;
+    }, { quiet: true });
+  }
+
+  /** Keys played on a selected right-hand chord: exactly those notes (held keys = a chord); then the next one. */
+  function writeRh(ms) {
+    const notes = [...new Set(ms)].sort((a, z) => a - z);
+    const { bar, step } = sel;
+    editRh(bar, (steps) => { if (steps[step]) steps[step].notes = notes; });
+    say(`Mano derecha: ${notes.map((m) => noteLabel(m)).join(" ")}`);
+    moveRh(1, false);
+  }
+
+  /** Move between the right-hand steps (chords and rests of bars that have a right hand). */
+  function moveRh(dir, sound = true) {
+    const all = rhChords(song).flatMap((bar, bb) => bar.map((x, i) => ({ bar: bb, step: i, x })))
+      .filter((y) => y.x.notes || y.x.own);
+    const at = all.findIndex((y) => y.bar === sel.bar && y.step === sel.step);
+    const to = all[at + dir];
+    if (!to) { render(); return; }
+    sel = { kind: "rh", bar: to.bar, step: to.step };
+    selByNav = sound;
+    render();
+    if (sound && to.x.notes) to.x.notes.forEach((m) => player.preview(m, "chord"));
+  }
+
+  /** Up / down on a chord edited by hand: the next inversion (the lowest note goes up an octave, or the highest down). */
+  function invertRh(dir) {
+    const { bar, step } = sel;
+    editRh(bar, (steps) => {
+      const s0 = steps[step];
+      if (!s0?.notes || s0.notes.length < 2) { if (s0?.notes) s0.notes = s0.notes.map((m) => m + 12 * dir); return; }
+      const ns = s0.notes.slice().sort((a, z) => a - z);
+      if (dir > 0) ns.push(ns.shift() + 12); else ns.unshift(ns.pop() - 12);
+      s0.notes = ns;
+    });
+    const n = song.bars[bar].rhSteps[step].notes;
+    if (n) n.forEach((m) => player.preview(m, "chord"));
+  }
+
+  /** A new length for the selected right-hand step: shorter leaves a rest after it, longer takes from what follows. */
+  function setRhDur(ticks) {
+    const { bar, step } = sel;
+    editRh(bar, (steps) => {
+      const s0 = steps[step];
+      if (!s0) return;
+      const old = s0.dur;
+      s0.dur = ticks;
+      if (ticks < old) steps.splice(step + 1, 0, { dur: old - ticks, notes: null });
+      else {
+        let over = ticks - old;
+        let j = step + 1;
+        while (over > 0 && j < steps.length) {
+          if (steps[j].dur <= over) { over -= steps[j].dur; steps.splice(j, 1); } else { steps[j].dur -= over; over = 0; }
+        }
+        if (over > 0) s0.dur -= over;
+      }
+    });
   }
 
   /** Empty the bar of the selected step: one rest, ready to type a bass line from scratch. */
@@ -1075,7 +1149,8 @@
     if (d) {
       e.preventDefault();
       dur = { code: d.code, dots: 0, trip: dur.trip };
-      if (lower && selByNav) setLowerDur(curTicks());
+      if (sel.kind === "rh" && selByNav) setRhDur(curTicks());
+      else if (lower && selByNav) setLowerDur(curTicks());
       else if (!lower && selByNav && sel.index >= 0) setNoteDur();
       updateStatus();
       return;
@@ -1085,7 +1160,8 @@
       e.preventDefault();
       dur.dots = dur.dots ? 0 : 1;
       dur.trip = false;
-      if (lower && selByNav) setLowerDur(curTicks());
+      if (sel.kind === "rh" && selByNav) setRhDur(curTicks());
+      else if (lower && selByNav) setLowerDur(curTicks());
       else if (!lower && selByNav && sel.index >= 0) setNoteDur();
       updateStatus();
       return;
@@ -1102,16 +1178,24 @@
     if (k === "Enter") { e.preventDefault(); const b = currentBar(); const ex = song.bars[b].chords.findIndex((c) => c.t === 0); openChordEditor(b, 0, ex >= 0 ? ex : null); return; }
 
     if (sel.kind === "rh") {
-      if (k === "ArrowUp" || k === "ArrowDown") { e.preventDefault(); revoiceRh(k === "ArrowUp" ? 1 : -1); return; }
-      if (e.code === "KeyR") { resetRh(); return; }
-      if (k === "ArrowLeft" || k === "ArrowRight") {
-        e.preventDefault();
-        const all = rhChords(song).flatMap((bar, bb) => bar.map((x, i) => ({ bar: bb, step: i, x }))).filter((y) => y.x.notes);
-        const at = all.findIndex((y) => y.bar === sel.bar && y.step === sel.step);
-        const to = all[at + (k === "ArrowRight" ? 1 : -1)];
-        if (to) { sel = { kind: "rh", bar: to.bar, step: to.step }; render(); to.x.notes.forEach((m) => player.preview(m, "chord")); }
+      const own = !!song.bars[sel.bar]?.rhSteps;
+      if (k === "ArrowUp" || k === "ArrowDown") { e.preventDefault(); if (own) invertRh(k === "ArrowUp" ? 1 : -1); else revoiceRh(k === "ArrowUp" ? 1 : -1); return; }
+      if (e.code === "KeyR") {
+        // back to automatic: a bar edited by hand loses its edits; an automatic chord loses its chosen inversion
+        if (own) { commit(() => { delete song.bars[sel.bar].rhSteps; }, { quiet: true }); say("Mano derecha automática en este compás."); } else resetRh();
         return;
       }
+      if ((k === "Delete" || k === "Backspace") && e.shiftKey) {
+        e.preventDefault();
+        const b = sel.bar;
+        commit(() => { delete song.bars[b].rhSteps; delete song.bars[b].rh; }, { quiet: true });
+        sel = { kind: "melody", index: lastMelodyIndexBefore(b), bar: b };
+        render();
+        say(`Sin acordes de la mano derecha en el compás ${barLabel(b)}.`);
+        return;
+      }
+      if (k === "Delete" || k === "Backspace") { e.preventDefault(); const { bar, step } = sel; editRh(bar, (st) => { if (st[step]) st[step].notes = null; }); say("Silencio en la mano derecha."); return; }
+      if (k === "ArrowLeft" || k === "ArrowRight") { e.preventDefault(); moveRh(k === "ArrowRight" ? 1 : -1); return; }
       return;
     }
     if (lower) {
@@ -1235,10 +1319,11 @@
     if (rhHit) {
       e.preventDefault();
       sel = { kind: "rh", bar: rhHit.bar, step: rhHit.step };
+      selByNav = true;
       const x = rhChords(song)[rhHit.bar][rhHit.step];
       x?.notes?.forEach((m) => player.preview(m, "chord"));
       render();
-      say("Acorde de la mano derecha: ↑ ↓ otra inversión · ← → otro acorde · R automático · Esc vuelve a la melodía.");
+      say("Mano derecha: teclas juntas = ese acorde · ↑ ↓ inversión · 4, 8… duración · Supr silencio · Mayús+Supr quita la mano derecha del compás · R automático · Esc melodía.");
       return;
     }
     const mel = hit("melody");
@@ -1521,6 +1606,7 @@
     commit(() => { errors = applyProgression(song, txt, b); });
     if (errors.length) say(`No entiendo: ${errors.join(", ")}`, true);
     else {
+      $("progression").value = formatProgression(song, b); // show what the song has now, from the cursor on
       let msg = `Acordes aplicados desde el compás ${barLabel(b)}: el acompañamiento se rellenó solo`;
       if (song.rh === "on" && song.mode !== "guitar") {
         // say where the right hand stays silent because the bass there was written by hand
